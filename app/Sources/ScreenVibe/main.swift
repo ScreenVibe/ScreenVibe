@@ -135,9 +135,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if ProcessInfo.processInfo.environment["SCREENVIBE_DEMO_SEND"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                o.openSend()
-                // Only ScreenVibe's own Send window is pictured.
-                if let path = ProcessInfo.processInfo.environment["SCREENVIBE_DUMP_SEND"], let w = NSApp.keyWindow {
+                // Prints how long the Send window took and the longest the main thread was held meanwhile.
+                let start = Date()
+                var last = Date(), held: TimeInterval = 0
+                let beat = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
+                    held = max(held, Date().timeIntervalSince(last)); last = Date()
+                }
+                o.openSend { w in
+                    beat.invalidate()
+                    print(String(format: "send window after %.2f s, main thread held at most %.2f s",
+                                 Date().timeIntervalSince(start), held))
+                    fflush(stdout)
+                    // Only ScreenVibe's own Send window is pictured.
+                    guard let path = ProcessInfo.processInfo.environment["SCREENVIBE_DUMP_SEND"] else { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                         if let img = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(w.windowNumber), [.boundsIgnoreFraming]) {
                             try? Output.png(img)?.write(to: URL(fileURLWithPath: path))

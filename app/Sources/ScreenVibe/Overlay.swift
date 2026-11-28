@@ -16,11 +16,15 @@ final class OverlayController {
     var onClose: (() -> Void)?
     private var toolsObserver: Any?
     private var sendWindow: SendWindow?
+    private let text: TextReader
+    private var reading = false   // Send or Copy is waiting for the text
+    private var closed = false
     private(set) weak var swatches: Swatches?
     private var toolTileList: [(tool: ToolDef, tile: Tile)] = []
 
     init(frozen: Frozen) {
         self.frozen = frozen
+        text = TextReader(frozen: frozen)   // starts reading now, while the user marks up
         window = OverlayWindow(contentRect: frozen.screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                                backing: .buffered, defer: false)
         window.isFloatingPanel = true
@@ -65,6 +69,7 @@ final class OverlayController {
     }
 
     func close() {
+        closed = true
         sendWindow?.close()
         sendWindow = nil
         toolsPalette.orderOut(nil)
@@ -284,22 +289,46 @@ final class OverlayController {
     // MARK: actions
 
     func copyMarkup() {
-        canvas.commitEditor()
-        let seen = Output.read(frozen: frozen, crop: canvas.outputArea)
-        guard let out = Output.make(frozen: frozen, crop: canvas.outputArea, marks: canvas.marks, seen: seen,
-                                    spots: Private.isOn ? Private.find(seen) : nil) else { return }
-        Output.copyToPasteboard(out)
-        MarkupFile.save(frozen: frozen, crop: canvas.outputArea, marks: canvas.marks, marked: out.marked, how: "copied")
-        close()
-        Toast.show("Copied the markup and its words", on: frozen.screen)
+        whenRead { [weak self] crop, seen in
+            guard let self else { return }
+            guard let out = Output.make(frozen: frozen, crop: crop, marks: canvas.marks, seen: seen,
+                                        spots: Private.isOn ? Private.find(seen) : nil) else { return }
+            Output.copyToPasteboard(out)
+            MarkupFile.save(frozen: frozen, crop: crop, marks: canvas.marks, marked: out.marked, how: "copied")
+            close()
+            Toast.show("Copied the markup and its words", on: frozen.screen)
+        }
     }
 
-    /// Shows the Send window over the markup. Return there sends, Esc comes back here.
-    func openSend() {
-        if let w = sendWindow { w.makeKeyAndOrderFront(nil); return }
+    /// Hands over the text in the markup's area once it is read, without holding the main thread. A second press while
+    /// waiting does nothing; closing the markup meanwhile drops it; a new crop meanwhile is read again.
+    private func whenRead(_ then: @escaping (CGRect, [Seen]) -> Void) {
+        guard !reading else { return }
         canvas.commitEditor()  // words still being typed go with the markup
-        let crop = canvas.outputArea, marks = canvas.marks, frozen = frozen
-        let seen = Output.read(frozen: frozen, crop: crop)
+        let crop = canvas.outputArea
+        reading = true
+        text.read(crop) { [weak self] seen in
+            guard let self else { return }
+            reading = false
+            guard !closed else { return }
+            if canvas.outputArea != crop { whenRead(then); return }
+            canvas.commitEditor()  // typed while waiting
+            then(crop, seen)
+        }
+    }
+
+    /// Shows the Send window over the markup. Return there sends, Esc comes back here. `opened`: for the test hooks.
+    func openSend(opened: ((SendWindow) -> Void)? = nil) {
+        if let w = sendWindow { w.makeKeyAndOrderFront(nil); opened?(w); return }
+        whenRead { [weak self] crop, seen in
+            guard let self, sendWindow == nil else { return }
+            showSend(crop: crop, seen: seen)
+            if let w = sendWindow { opened?(w) }
+        }
+    }
+
+    private func showSend(crop: CGRect, seen: [Seen]) {
+        let marks = canvas.marks, frozen = frozen
         guard Output.preview(frozen: frozen, crop: crop, marks: marks) != nil else { return }
         let w = SendWindow(marks: marks, found: Output.recognize(seen, marks: marks), spots: Private.find(seen), origin: crop.origin,
                            picture: { Output.preview(frozen: frozen, crop: crop, marks: marks, hidden: $0) })

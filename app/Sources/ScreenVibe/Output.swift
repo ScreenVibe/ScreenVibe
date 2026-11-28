@@ -1,6 +1,35 @@
 import AppKit
 import Vision
 
+/// Reads the text on a frozen screen away from the main thread. The first read after a quiet spell loads macOS's
+/// text model, which can take many seconds; done on the main thread while the markup covers the screen, it stopped
+/// the whole Mac before the Send window came up. So the whole screen is read as soon as it freezes, while the user
+/// marks it up, and later reads queue behind that one and find the model loaded.
+final class TextReader {
+    private let frozen: Frozen
+    private let queue = DispatchQueue(label: "screenvibe.text", qos: .userInitiated)
+    private var whole: [Seen]?   // only touched on `queue`
+
+    init(frozen: Frozen) {
+        self.frozen = frozen
+        let all = Self.wholeScreen(frozen)
+        queue.async { [self] in whole = Output.read(frozen: frozen, crop: all) }
+    }
+
+    /// The text in `crop`, handed back on the main thread.
+    func read(_ crop: CGRect, then done: @escaping ([Seen]) -> Void) {
+        let frozen = frozen, all = Self.wholeScreen(frozen)
+        queue.async { [self] in
+            let seen = crop == all ? whole ?? Output.read(frozen: frozen, crop: crop) : Output.read(frozen: frozen, crop: crop)
+            DispatchQueue.main.async { done(seen) }
+        }
+    }
+
+    private static func wholeScreen(_ f: Frozen) -> CGRect {
+        CGRect(x: 0, y: 0, width: CGFloat(f.image.width) / f.scale, height: CGFloat(f.image.height) / f.scale)
+    }
+}
+
 /// A finished markup on disk: the two pictures and the words Claude reads.
 struct MarkupOutput {
     let folder: URL
