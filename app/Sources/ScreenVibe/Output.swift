@@ -149,12 +149,37 @@ enum Output {
         }
         return marks.map { m in
             guard m.tool != nil, m.tool?.shape != .text else { return "" }
+            if m.tool?.shape == .strike { return struck(seen, by: m, hidden: hidden) }
             let a = m.area.insetBy(dx: -2, dy: -2)
             // A big box holds a whole screen of words; the first few are enough to find it.
             let inside = found.filter { a.contains($0.1) }.map { $0.0 }
             let joined = inside.prefix(5).joined(separator: " / ")
             return joined.count > 100 ? String(joined.prefix(100)) + "…" : joined + (inside.count > 5 ? " / …" : "")
         }
+    }
+
+    /// The words a strike's line goes through: in each line of text it crosses, the words whose middle is on it.
+    static func struck(_ seen: [Seen], by m: Mark, hidden: [CGRect]) -> String {
+        let a = m.area, y = a.midY
+        var out: [String] = []
+        for s in seen where s.rect.minY - 2 <= y && y <= s.rect.maxY + 2 && s.rect.maxX > a.minX && s.rect.minX < a.maxX {
+            let t = s.text
+            var words: [String] = []
+            var i = t.startIndex
+            while let start = t[i...].firstIndex(where: { !$0.isWhitespace }) {
+                let end = t[start...].firstIndex(where: \.isWhitespace) ?? t.endIndex
+                let b = s.part(start..<end)
+                if b.midX >= a.minX && b.midX <= a.maxX { words.append(String(t[start..<end])) }
+                i = end
+            }
+            var w = words.joined(separator: " ")
+            if !w.isEmpty, hidden.contains(where: { $0.intersects(s.rect) }) {
+                let cleaned = Private.scrub(w)
+                w = cleaned == w ? "[hidden]" : cleaned
+            }
+            if !w.isEmpty { out.append(w) }
+        }
+        return out.joined(separator: " / ")
     }
 
     // MARK: the message
@@ -201,7 +226,15 @@ enum Output {
             if m.isButton, let icon = m.icon {
                 what += " with the LEAP \(LeapIcons.name(icon)) icon (\(LeapIcons.url(icon)?.path ?? icon + ".png"))"
             }
-            var line = "\(i + 1). \(what)\(m.paint.map { ", \($0.name)" } ?? "")" + (said.isEmpty ? "." : ": “\(said)”.")
+            var line = "\(i + 1). \(what)\(m.paint.map { ", \($0.name)" } ?? "")"
+            let struck = m.tool?.shape == .strike ? (i < words.count ? words[i] : "") : nil
+            if let old = struck {
+                // Strike says the change itself: which words go, and what takes their place.
+                line += ": " + (said.isEmpty ? (old.isEmpty ? "delete the crossed-out words." : "delete “\(old)”.")
+                    : old.isEmpty ? "replace the crossed-out words with “\(said)”." : "replace “\(old)” with “\(said)”.")
+            } else {
+                line += said.isEmpty ? "." : ": “\(said)”."
+            }
             switch m.kind {
             case .pasted(_, let source):
                 line += " Area \(box(m.rect))."
@@ -212,6 +245,9 @@ enum Output {
                 switch t.shape {
                 case .arrow: line += " Arrow \(pt(m.start)) → \(pt(m.end))."
                 case .line: line += " Line \(pt(m.start)) to \(pt(m.end))."
+                case .strike:
+                    let a = m.area
+                    line += " Line \(pt(CGPoint(x: a.minX, y: a.midY))) to \(pt(CGPoint(x: a.maxX, y: a.midY)))."
                 case .boxArrow: line += " Area \(box(m.rect)) → \(box(m.target))."
                 case .text: line += " At \(pt(m.rect.origin))."
                 case .loupe:
@@ -220,7 +256,7 @@ enum Output {
                 default: line += " Area \(box(m.area))."
                 }
             }
-            if i < words.count, !words[i].isEmpty { line += " Words there: “\(words[i])”." }
+            if struck == nil, i < words.count, !words[i].isEmpty { line += " Words there: “\(words[i])”." }
             let extra = m.extra.trimmingCharacters(in: .whitespacesAndNewlines)
             if !extra.isEmpty { line += " Note: \(extra)\(extra.hasSuffix(".") || extra.hasSuffix("?") || extra.hasSuffix("!") ? "" : ".")" }
             lines.append(line)

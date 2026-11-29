@@ -165,6 +165,10 @@ private struct ToolPreview: NSViewRepresentable {
             case .arrow, .line:
                 m.start = CGPoint(x: 40, y: 80)
                 m.end = CGPoint(x: 220, y: 30)
+            case .strike:
+                m.start = CGPoint(x: 40, y: 72)
+                m.end = CGPoint(x: 220, y: 72)
+                m.rect = CGRect(x: 40, y: 63, width: 0, height: 18)
             case .boxArrow:
                 m.rect = CGRect(x: 30, y: 30, width: 90, height: 44)
                 m.end = CGPoint(x: 300, y: 52)

@@ -223,6 +223,33 @@ final class OverlayController {
                         }
                     }
                 }
+            case "d" where bits.count == 5:   // drag with the tool in hand from x0,y0 to x1,y1 of the canvas, a little wobbly
+                let a = CGPoint(x: Double(bits[1]) ?? 0, y: Double(bits[2]) ?? 0), b = CGPoint(x: Double(bits[3]) ?? 0, y: Double(bits[4]) ?? 0)
+                let path = [(NSEvent.EventType.leftMouseDown, a), (.leftMouseDragged, CGPoint(x: (a.x + b.x) / 2, y: a.y + 7)),
+                            (.leftMouseDragged, b), (.leftMouseUp, b)]
+                for (t, p) in path {
+                    if let e = NSEvent.mouseEvent(with: t, location: canvas.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                        window.sendEvent(e)
+                    }
+                }
+                if let m = canvas.marks.last {
+                    print("drew \(Output.name(of: m)) from \(m.start) to \(m.end), area \(m.area.integral)")
+                }
+            case "a":   // answer the open question box with the rest of the word ("_" for spaces), then Return
+                let words = bits.dropFirst().joined(separator: ":").replacingOccurrences(of: "_", with: " ")
+                if let f = canvas.editorField, let tv = f.currentEditor() as? NSTextView {
+                    tv.insertText(words, replacementRange: NSRange(location: 0, length: (tv.string as NSString).length))
+                    _ = canvas.control(f, textView: tv, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+                }
+                print("marks: " + canvas.marks.map { "\(Output.name(of: $0)) “\($0.text)”" }.joined(separator: ", "))
+            case "msg":   // what Claude would read (the words read here and now, which takes a while)
+                canvas.commitEditor()
+                let crop = canvas.outputArea
+                let words = Output.recognize(Output.read(frozen: frozen, crop: crop), marks: canvas.marks)
+                let url = URL(fileURLWithPath: "/tmp/marked.png")
+                print(Output.describe(frozen: frozen, crop: crop, marks: canvas.marks, words: words, markedURL: url,
+                                      cleanURL: url, note: "", briefed: true))
             case "t" where bits.count == 2:   // click the toolbox tile whose name starts with bits[1]
                 func tiles(_ v: NSView) -> [Tile] { (v as? Tile).map { [$0] } ?? v.subviews.flatMap(tiles) }
                 if let root = toolsPalette.contentView,
@@ -235,8 +262,7 @@ final class OverlayController {
                             toolsPalette.sendEvent(e)
                         }
                     }
-                    print("tile \(bits[1]): tool \(canvas.tool?.name ?? (canvas.cropping ? "Crop" : "Select")),"
-                          + " pop-out \(flyout.map { "\($0.frame.integral) beside toolbox \(toolsPalette.frame.integral)" } ?? "none")")
+                    print("tile \(bits[1]): tool \(canvas.tool?.name ?? (canvas.cropping ? "Crop" : "Select"))")
                 }
             case "nv":   // the first mark whose note button shows
                 let vis = canvas.visibleRect
@@ -276,14 +302,6 @@ final class OverlayController {
         for (t, tile) in toolTileList { tile.tint = Self.tint(t.isDraw ? canvas.nextColor ?? t.color : t.color) }
     }
 
-    /// What a Draw tile shows: its tool in use, else the one of its pair used last.
-    private func currentDrawTool(group g: Int) -> ToolDef? {
-        let group = ToolStore.shared.drawTools(group: g)
-        if let t = canvas.tool, t.drawGroup == g { return t }
-        let saved = UserDefaults.standard.string(forKey: "drawTool.\(g)")
-        return group.first { $0.id == saved } ?? group.first
-    }
-
     private func toolTile(_ t: ToolDef, large: Bool) -> Tile {
         let tile = Tile(symbol: t.symbol, label: t.name, tint: Self.tint(t.isDraw ? canvas.nextColor ?? t.color : t.color),
                         large: large, snug: toolsPalette.paired)
@@ -292,69 +310,6 @@ final class OverlayController {
         tile.isOn = canvas.tool?.id == t.id
         tile.onClick = { [weak self] in self?.canvas.setTool(t) }
         return tile
-    }
-
-    private var flyout: NSPanel?
-    private var flyoutWatch: Any?
-
-    /// A tile's pair (Rect and Oval, or Arrow and Line) in a row beside it (under it when the palette is horizontal).
-    private func showDrawShapes(from anchor: Tile, group g: Int, large: Bool) {
-        closeFlyout()
-        guard let win = anchor.window else { return }
-        let tiles = ToolStore.shared.drawTools(group: g).map { t -> Tile in
-            let tile = toolTile(t, large: large)
-            tile.onClick = { [weak self] in self?.closeFlyout(); self?.canvas.setTool(t) }
-            return tile
-        }
-        let stack = NSStackView(views: tiles)
-        stack.orientation = toolsPalette.vertical ? .horizontal : .vertical
-        stack.spacing = toolsPalette.spacing
-        let edge = toolsPalette.edge
-        stack.edgeInsets = NSEdgeInsets(top: edge, left: edge, bottom: edge, right: edge)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let bg = NSView()
-        bg.wantsLayer = true
-        bg.layer?.backgroundColor = NSColor(hex: "#262629")!.cgColor
-        bg.layer?.cornerRadius = large ? 12 : 9
-        bg.addSubview(stack)
-        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: bg.leadingAnchor),
-                                     stack.topAnchor.constraint(equalTo: bg.topAnchor)])
-        let size = stack.fittingSize
-        let p = NSPanel(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
-                        backing: .buffered, defer: false)
-        p.backgroundColor = .clear
-        p.isOpaque = false
-        p.hasShadow = true
-        p.contentView = bg
-        let r = win.convertToScreen(anchor.convert(anchor.bounds, to: nil)), pal = toolsPalette.frame
-        p.setFrameOrigin(toolsPalette.vertical ? CGPoint(x: pal.maxX + 6, y: r.midY - size.height / 2)
-                                               : CGPoint(x: r.midX - size.width / 2, y: pal.minY - 6 - size.height))
-        toolsPalette.addChildWindow(p, ordered: .above)
-        flyout = p
-        // Any click elsewhere, or a key, puts it away.
-        flyoutWatch = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] e in
-            if e.window !== self?.flyout { self?.closeFlyout() }
-            return e
-        }
-    }
-
-    /// For checking the look: opens the Draw shapes and writes a picture of only that row.
-    func dumpDrawShapes(to path: String) {
-        guard let (t, tile) = toolTileList.first(where: { $0.tile.hasMore }), let g = t.drawGroup else { return }
-        showDrawShapes(from: tile, group: g, large: toolsPalette.large)
-        if let v = flyout?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
-            v.cacheDisplay(in: v.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-        }
-    }
-
-    private func closeFlyout() {
-        if let flyoutWatch { NSEvent.removeMonitor(flyoutWatch) }
-        flyoutWatch = nil
-        guard let f = flyout else { return }
-        toolsPalette.removeChildWindow(f)
-        f.orderOut(nil)
-        flyout = nil
     }
 
     /// Lighter, so it reads on the dark palette; black and other dark colors become a gray.
@@ -380,28 +335,10 @@ final class OverlayController {
         var drawShown = false
         for t in ToolStore.shared.tools {
             if t.isDraw {
-                // Four Draw tiles where the first Draw tool sits. A pair's tile shows the one used last;
-                // a click while it is in use, or a hold, shows the pair.
+                // Every Draw tool has its own tile, all together where the first one sits, so pairs share a row.
                 guard !drawShown else { continue }
                 drawShown = true
-                for g in ToolDef.drawGroups.indices {
-                    guard let d = currentDrawTool(group: g) else { continue }
-                    let tile = toolTile(d, large: large)
-                    tile.isOn = canvas.tool?.drawGroup == g
-                    let pair = ToolStore.shared.drawTools(group: g)
-                    if pair.count > 1 {
-                        tile.hasMore = true
-                        tile.toolTip = "\(d.name) (\(d.shortcut.uppercased())). Click again, or hold, for "
-                            + pair.map(\.name).joined(separator: " or ") + "."
-                        tile.onHold = { [weak self, weak tile] in if let tile { self?.showDrawShapes(from: tile, group: g, large: large) } }
-                        tile.onClick = { [weak self, weak tile] in
-                            guard let self else { return }
-                            if self.canvas.tool?.drawGroup == g, let tile { self.showDrawShapes(from: tile, group: g, large: large) }
-                            else { self.canvas.setTool(d) }
-                        }
-                    }
-                    tiles.append(tile)
-                }
+                for d in ToolStore.shared.drawTools() { tiles.append(toolTile(d, large: large)) }
                 continue
             }
             tiles.append(toolTile(t, large: large))
@@ -606,6 +543,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
     private var drag: Drag = .none
     private var aiming: Int?              // a box+arrow mark waiting for the click where it goes
     private var editor: TextPrompt?
+    /// Test only: the open question box's field.
+    var editorField: NSTextField? { editor?.field }
     /// A word of a popup or checkbox being edited right on the mark.
     private var inline: (field: NSTextField, index: Int, part: MarkPart)?
     /// A click on a word inside a popup or checkbox: edited on mouse up, unless the mark was dragged.
@@ -745,7 +684,6 @@ final class Canvas: NSView, NSTextFieldDelegate {
         commitEditor()
         cropping = false
         tool = t
-        if let t, let g = t.drawGroup { UserDefaults.standard.set(t.id, forKey: "drawTool.\(g)") }
         if t != nil { selected = nil }
         controller?.refreshTools()
         needsDisplay = true
@@ -762,6 +700,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
         if let t = tool("button") { var m = Mark(kind: .tool(t)); m.rect = CGRect(x: c.minX + 220, y: c.minY + 130, width: 130, height: 44); m.text = ProcessInfo.processInfo.environment["SCREENVIBE_DEMO_LABEL"] ?? "Export"; m.icon = ProcessInfo.processInfo.environment["SCREENVIBE_DEMO_ICON"]; marks.append(m) }
         if let t = tool("move") { var m = Mark(kind: .tool(t)); m.rect = CGRect(x: c.minX + 30, y: c.minY + 230, width: 110, height: 40); m.end = CGPoint(x: c.maxX - 90, y: c.minY + 250); marks.append(m) }
         if let t = tool("note") { var m = Mark(kind: .tool(t)); m.rect = CGRect(x: c.minX + 400, y: c.minY + 40, width: 0, height: 0); m.text = "Too much space up here"; marks.append(m) }
+        if let t = tool("strike") { var m = Mark(kind: .tool(t)); m.start = CGPoint(x: c.minX + 40, y: c.minY + 322); m.end = CGPoint(x: c.minX + 170, y: c.minY + 322); m.rect = CGRect(x: 0, y: 0, width: 0, height: 18); m.text = "Monday"; marks.append(m) }
         let paints = Dictionary(uniqueKeysWithValues: Swatch.all.map { ($0.name, $0) })
         if let t = tool("rect") { var m = Mark(kind: .tool(t)); m.rect = CGRect(x: c.minX + 420, y: c.minY + 120, width: 120, height: 70); m.paint = paints["green"]; marks.append(m) }
         if let t = tool("loupe") { var m = Mark(kind: .tool(t)); m.rect = CGRect(x: c.minX + 440, y: c.minY + 160, width: 150, height: 150); m.zoom = 3; m.spot = CGPoint(x: c.minX + 335, y: c.minY + 33); marks.append(m) }
@@ -1070,6 +1009,10 @@ final class Canvas: NSView, NSTextFieldDelegate {
         switch t.shape {
         case .box, .oval, .boxArrow, .popup, .dots, .checkbox, .loupe: m.rect = CGRect(origin: p, size: .zero)
         case .arrow, .line: m.start = p; m.end = p
+        case .strike:
+            // As tall as words look on the screen now, so its new words sit just above them at any zoom.
+            m.start = p; m.end = p
+            m.rect = CGRect(x: p.x, y: p.y, width: 0, height: 18 / zoom)
         case .pen: m.points = [p]
         case .text:
             m.rect = CGRect(origin: p, size: .zero)
@@ -1166,6 +1109,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
         case .drawing(var m, let s):
             switch m.tool?.shape {
             case .arrow, .line: m.end = p
+            case .strike: m.end = CGPoint(x: p.x, y: m.start.y)   // the line stays level
             case .pen: m.points.append(p)
             case .loupe:
                 // From the spot to where the big circle goes.
@@ -1185,9 +1129,9 @@ final class Canvas: NSView, NSTextFieldDelegate {
             marks[i].rect = CGRect(p1: fixed, p2: p)
             drag = .resizing(i, corner: marks[i].rect.cornerIndex(of: p))
         case .movingStart(let i):
-            marks[i].start = p
+            marks[i].start = marks[i].tool?.shape == .strike ? CGPoint(x: p.x, y: marks[i].end.y) : p
         case .movingEnd(let i):
-            marks[i].end = p
+            marks[i].end = marks[i].tool?.shape == .strike ? CGPoint(x: p.x, y: marks[i].start.y) : p
         case .movingTarget(let i, let last):
             marks[i].end = CGPoint(x: marks[i].end.x + p.x - last.x, y: marks[i].end.y + p.y - last.y)
             drag = .movingTarget(i, p)
@@ -1253,7 +1197,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
                 }
             }
             let a2 = m.area
-            if (t.shape == .pen && m.points.count < 2) || (t.shape != .pen && max(a2.width, a2.height) < 6 / zoom) { break }
+            if (t.shape == .pen && m.points.count < 2) || (t.shape == .strike && a2.width < 6 / zoom)
+                || (t.shape != .pen && max(a2.width, a2.height) < 6 / zoom) { break }
             pushUndo()
             if t.shape == .popup { m.label = "Label"; m.text = "Item 1\nItem 2" }
             if t.shape == .checkbox { m.text = "Label" }

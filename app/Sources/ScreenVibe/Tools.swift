@@ -2,10 +2,10 @@ import AppKit
 
 /// The drawn form a tool makes.
 enum ToolShape: String, Codable, CaseIterable {
-    case box, oval, arrow, line, boxArrow, pen, text, popup, dots, checkbox, loupe
+    case box, oval, arrow, line, boxArrow, pen, text, popup, dots, checkbox, loupe, strike
 
-    /// Drawn from a start point to an end point.
-    var isLine: Bool { self == .arrow || self == .line }
+    /// Drawn from a start point to an end point. A strike's line stays level.
+    var isLine: Bool { self == .arrow || self == .line || self == .strike }
 
     var title: String {
         switch self {
@@ -20,6 +20,7 @@ enum ToolShape: String, Codable, CaseIterable {
         case .dots: return "⋯ menu"
         case .checkbox: return "Checkbox"
         case .loupe: return "Magnify"
+        case .strike: return "Strike"
         }
     }
 }
@@ -60,11 +61,9 @@ struct ToolDef: Codable, Identifiable, Equatable {
 
     var color: NSColor { NSColor(hex: colorHex) ?? .systemRed }
 
-    /// The plain drawing tools. Only they take a picked color.
-    static let drawIDs = ["rect", "oval", "arrow", "line", "pen", "loupe"]
-    /// How they sit on the palette: Rect and Oval share a tile, Arrow and Line share one, Pen and Magnify have their own.
-    static let drawGroups = [["rect", "oval"], ["arrow", "line"], ["pen"], ["loupe"]]
-    var drawGroup: Int? { Self.drawGroups.firstIndex { $0.contains(id) } }
+    /// The plain drawing tools, in the order they sit on the palette: Pen first, so Rect and Oval, and Arrow and Line,
+    /// share a row of the two-column toolbox. Only they take a picked color.
+    static let drawIDs = ["pen", "rect", "oval", "arrow", "line", "loupe"]
     var isDraw: Bool { Self.drawIDs.contains(id) }
 }
 
@@ -93,16 +92,18 @@ final class ToolStore {
         }
     }
 
-    /// Built-in tools added after someone saved their tools: each is added once, after Button, and stays deleted if
-    /// they delete it.
+    /// Built-in tools added after someone saved their tools: each is added once, after Button (Strike after Wording),
+    /// and stays deleted if they delete it.
     private func addNewBuiltIns() {
         let key = "toolsAdded"
         var added = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
         var changed = false
-        for id in ["popup", "dots", "checkbox", "loupe"] where !added.contains(id) {
+        for id in ["popup", "dots", "checkbox", "loupe", "strike"] where !added.contains(id) {
             added.insert(id)
             guard !tools.contains(where: { $0.id == id }), let t = Self.builtIns.first(where: { $0.id == id }) else { continue }
-            let after = tools.lastIndex { ["button", "popup", "dots"].contains($0.id) }.map { $0 + 1 } ?? tools.count
+            let after = id == "strike"
+                ? tools.firstIndex { $0.id == "wording" }.map { $0 + 1 } ?? 0
+                : tools.lastIndex { ["button", "popup", "dots"].contains($0.id) }.map { $0 + 1 } ?? tools.count
             tools.insert(t, at: after)
             changed = true
         }
@@ -110,9 +111,9 @@ final class ToolStore {
         if changed { save() }
     }
 
-    /// The Draw tools of one palette tile, in order.
-    func drawTools(group g: Int) -> [ToolDef] {
-        ToolDef.drawGroups[g].compactMap { id in tools.first { $0.id == id } }
+    /// The Draw tools there are, in palette order.
+    func drawTools() -> [ToolDef] {
+        ToolDef.drawIDs.compactMap { id in tools.first { $0.id == id } }
     }
 
     func replaceAll(_ newTools: [ToolDef]) {
@@ -133,6 +134,8 @@ final class ToolStore {
                 fill: .stripes, intent: "Remove this.", shortcut: "x"),
         ToolDef(id: "wording", name: "Wording", symbol: "character.cursor.ibeam", shape: .box, colorHex: "#1A6FE0",
                 intent: "Change the wording to", ask: "What should it say?", shortcut: "w"),
+        ToolDef(id: "strike", name: "Strike", symbol: "strikethrough", shape: .strike, colorHex: "#1A6FE0",
+                intent: "Replace the crossed-out words with", ask: "What should it say instead?", shortcut: "s"),
         ToolDef(id: "button", name: "Button", symbol: "plus.rectangle", shape: .box, colorHex: "#18A050",
                 dashed: true, fill: .tint, intent: "Add a button here, labeled", ask: "What is the button's label?",
                 placement: .inside, shortcut: "b"),

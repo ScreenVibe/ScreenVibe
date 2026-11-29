@@ -26,7 +26,7 @@ struct Mark {
     }
 
     var kind: Kind
-    var rect: CGRect = .zero          // box, oval, text anchor, pasted piece, bounds of pen/arrow
+    var rect: CGRect = .zero          // box, oval, text anchor, pasted piece; a strike's height is its words' height
     var start: CGPoint = .zero        // arrow start
     var end: CGPoint = .zero          // arrow end, or where a box+arrow points
     var points: [CGPoint] = []        // pen
@@ -59,6 +59,10 @@ struct Mark {
         guard let t = tool else { return rect }
         switch t.shape {
         case .arrow, .line: return CGRect(p1: start, p2: end)
+        case .strike:
+            // The struck words: as long as the line, as tall as the words it was drawn on.
+            let h = rect.height > 0 ? rect.height : 18
+            return CGRect(x: min(start.x, end.x), y: start.y - h / 2, width: abs(end.x - start.x), height: h)
         case .pen:
             guard let f = points.first else { return .zero }
             return points.reduce(CGRect(origin: f, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
@@ -97,6 +101,8 @@ struct Mark {
         if MarkDrawing.part(of: self, at: p) != nil { return true }
         if case .tool(let t) = kind, t.shape == .boxArrow, target.insetBy(dx: -4, dy: -4).contains(p) { return true }
         if case .tool(let t) = kind, t.shape == .loupe, MarkDrawing.onSpot(self, p) { return true }
+        if case .tool(let t) = kind, t.shape == .strike,
+           MarkDrawing.strikeCallout(self)?.box.insetBy(dx: -3, dy: -3).contains(p) == true { return true }
         if case .tool(let t) = kind, t.shape.isLine {
             // Near the line itself, not anywhere in the box around a slanted one.
             let dx = end.x - start.x, dy = end.y - start.y, len2 = dx * dx + dy * dy
@@ -164,8 +170,10 @@ enum MarkDrawing {
         }
     }
 
-    /// The note button sits on the mark's top-right corner.
+    /// The note button sits on the mark's top-right corner (a strike's: its new words', off the words after it).
     static func badgePoint(_ m: Mark) -> CGPoint {
+        if let c = strikeCallout(m) { return CGPoint(x: c.box.maxX, y: c.box.minY) }
+        if m.tool?.shape == .strike { return CGPoint(x: m.area.maxX, y: m.area.minY - 6) }
         let a = m.area
         return CGPoint(x: a.maxX, y: a.minY)
     }
@@ -220,8 +228,42 @@ enum MarkDrawing {
         case .popup: popupWords(m)
         case .dots: menuWords(m, tool: t)
         case .checkbox: checkboxWords(m)
+        case .strike: drawStrikeWords(m)
         default: break
         }
+    }
+
+    /// Strike's new words: a callout just above the struck words, its tail pointing down at them; under them when
+    /// there is no room above. Nil while there are no new words (the words are only crossed out).
+    static func strikeCallout(_ m: Mark) -> (box: CGRect, below: Bool)? {
+        guard !m.text.isEmpty else { return nil }
+        let a = m.area
+        let b = (m.text as NSString).boundingRect(with: CGSize(width: 320, height: 1000), options: [.usesLineFragmentOrigin],
+                                                  attributes: [.font: calloutFont])
+        var box = CGRect(x: a.minX - 2, y: a.minY - 9 - (ceil(b.height) + 10), width: ceil(b.width) + 18, height: ceil(b.height) + 10)
+        var below = false
+        if let f = frame {
+            if box.minY < f.minY + 4 { box.origin.y = a.maxY + 9; below = true }
+            if box.maxX > f.maxX - 4 { box.origin.x = max(f.minX + 4, f.maxX - 4 - box.width) }
+        }
+        return (box, below)
+    }
+
+    private static func drawStrikeWords(_ m: Mark) {
+        guard let c = strikeCallout(m) else { return }
+        let box = c.box, below = c.below
+        let a = m.area, color = m.color
+        color.setFill()
+        NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
+        let tail = NSBezierPath(), x = min(max(box.minX + 8, a.minX + 4), box.maxX - 16)
+        tail.move(to: CGPoint(x: x, y: below ? box.minY + 1 : box.maxY - 1))
+        tail.line(to: CGPoint(x: x + 8, y: below ? box.minY + 1 : box.maxY - 1))
+        tail.line(to: CGPoint(x: x + 1, y: below ? a.maxY + 1 : a.minY - 1))
+        tail.close()
+        tail.fill()
+        let attrs: [NSAttributedString.Key: Any] = [.font: calloutFont, .foregroundColor: color.isLight ? NSColor.black : .white]
+        (m.text as NSString).draw(with: CGRect(x: box.minX + 9, y: box.minY + 5, width: 320, height: box.height - 8),
+                                  options: [.usesLineFragmentOrigin], attributes: attrs)
     }
 
     /// The ⋯ menu's circle: as wide as the drawn box's short side, in its middle.
@@ -420,10 +462,10 @@ enum MarkDrawing {
                 }
             case .arrow:
                 arrow(from: m.start, to: m.end, color: color, width: t.lineWidth + 0.5)
-            case .line:
+            case .line, .strike:
                 let path = NSBezierPath()
                 path.move(to: m.start)
-                path.line(to: m.end)
+                path.line(to: t.shape == .strike ? CGPoint(x: m.end.x, y: m.start.y) : m.end)
                 path.lineCapStyle = .round
                 stroke(path, color: color, width: t.lineWidth, dashed: t.dashed)
             case .pen:
@@ -444,6 +486,11 @@ enum MarkDrawing {
     }
 
     private static func tagPoint(_ m: Mark) -> CGPoint {
+        if m.tool?.shape == .strike {
+            // On the new words' corner; with none, just above the struck words' top-left corner.
+            if let c = strikeCallout(m) { return c.box.origin }
+            return CGPoint(x: m.area.minX, y: m.area.minY - 6)
+        }
         if let t = m.tool, t.shape.isLine { return m.start }
         let a = m.area
         return CGPoint(x: a.minX, y: a.minY)
