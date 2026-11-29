@@ -110,18 +110,9 @@ enum MarkupFile {
               let s = try? JSONDecoder().decode(Saved.self, from: data),
               let clean = NSImage(contentsOf: dir.appendingPathComponent("clean.png"))?
                 .cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let size = screen.frame.size, scale = s.scale
-        let w = Int(size.width * scale), h = Int(size.height * scale)
-        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.setFillColor(NSColor(white: 0.16, alpha: 1).cgColor)
-        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        // The crop is in top-down points; the context is bottom-up pixels.
-        let crop = s.crop
-        ctx.draw(clean, in: CGRect(x: crop.minX * scale, y: CGFloat(h) - crop.maxY * scale,
-                                   width: crop.width * scale, height: crop.height * scale))
-        guard let image = ctx.makeImage() else { return nil }
+        let scale = s.scale, crop = s.crop
+        guard let image = Capture.backdrop(on: screen, scale: scale, crop: crop, draw: { $0.draw(clean, in: $1) })
+        else { return nil }
         var frozen = Frozen(screen: screen, image: image, scale: scale, windows: [])
         frozen.context = FrontContext(app: s.app, bundleID: s.bundleID, window: s.window, document: s.document, url: s.url)
         let tools = ToolStore.shared.tools

@@ -15,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let b = statusItem.button {
             b.image = Self.menubarImage()
-            b.toolTip = "ScreenVibe: mark up the screen (⌘⇧6)"
+            b.toolTip = "ScreenVibe: mark up the screen (⌘⇧6) or the clipboard's picture (⌘⌥⇧6)"
             b.target = self
             b.action = #selector(clicked)
             b.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -52,6 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if let i = args.firstIndex(of: "--demo"), i + 1 < args.count { demo(path: args[i + 1]) }
+        if args.contains("--clip-demo") { clipDemo() }
+        if args.contains("--menu-demo") { menuDemo() }
         if let i = args.firstIndex(of: "--designer-demo"), i + 1 < args.count { DesignerWindow.demo(dump: args[i + 1]) }
         if let i = args.firstIndex(of: "--show-text"), i + 2 < args.count, let text = try? String(contentsOfFile: args[i + 1]) {
             // Opens the text window with a file's text and pictures that window alone.
@@ -200,7 +202,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// ⌘⇧6 starts a markup from anywhere; ⌘⇧7 opens or closes the magnifier; ⌘⌥6 opens the UI designer.
+    /// ⌘⇧6 starts a markup from anywhere; ⌘⌥⇧6 marks up the clipboard's picture; ⌘⇧7 opens or closes the magnifier;
+    /// ⌘⌥6 opens the UI designer.
     private func registerHotKey() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
@@ -209,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                               MemoryLayout<EventHotKeyID>.size, nil, &id)
             DispatchQueue.main.async {
                 let app = NSApp.delegate as? AppDelegate
-                if id.id == 4 { DesignerWindow.show() } else if id.id == 3 { app?.closeMagnifier() } else if id.id == 2 { app?.toggleMagnifier() } else { app?.start() }
+                if id.id == 5 { app?.startFromClipboard() } else if id.id == 4 { DesignerWindow.show() } else if id.id == 3 { app?.closeMagnifier() } else if id.id == 2 { app?.toggleMagnifier() } else { app?.start() }
             }
             return noErr
         }, 1, &spec, nil, nil)
@@ -222,8 +225,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var ref6: EventHotKeyRef?
         let status6 = RegisterEventHotKey(UInt32(kVK_ANSI_6), UInt32(cmdKey | optionKey), EventHotKeyID(signature: OSType(0x53564942), id: 4),
                                           GetApplicationEventTarget(), 0, &ref6)
+        var refClip: EventHotKeyRef?
+        let statusClip = RegisterEventHotKey(UInt32(kVK_ANSI_6), UInt32(cmdKey | optionKey | shiftKey),
+                                             EventHotKeyID(signature: OSType(0x53564942), id: 5), GetApplicationEventTarget(), 0, &refClip)
         // Another app holds a key: say so in the icon's tooltip, since the menu still works.
-        let taken = [status != noErr ? "⌘⇧6" : nil, status7 != noErr ? "⌘⇧7" : nil, status6 != noErr ? "⌘⌥6" : nil].compactMap { $0 }
+        let taken = [status != noErr ? "⌘⇧6" : nil, statusClip != noErr ? "⌘⌥⇧6" : nil, status7 != noErr ? "⌘⇧7" : nil,
+                     status6 != noErr ? "⌘⌥6" : nil].compactMap { $0 }
         if !taken.isEmpty {
             statusItem.button?.toolTip = "ScreenVibe: \(taken.joined(separator: " and ")) \(taken.count == 1 ? "is" : "are") taken by another app."
         }
@@ -266,40 +273,138 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         holdEscape(true)
     }
 
+    /// A click opens the short list; a right-click or Control-click, the full menu.
     @objc private func clicked() {
         let e = NSApp.currentEvent
-        if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
-            let m = NSMenu()
-            m.addItem(ClosureMenuItem(title: "Mark up the screen  ⌘⇧6") { [weak self] in self?.start() })
-            m.addItem(ClosureMenuItem(title: "Magnifier  ⌘⇧7") { [weak self] in self?.toggleMagnifier() })
-            m.addItem(ClosureMenuItem(title: "Edit tools…") { ToolEditorWindow.show() })
-            m.addItem(ClosureMenuItem(title: "UI designer  ⌘⌥6") { DesignerWindow.show() })
-            m.addItem(ClosureMenuItem(title: "Open the markups folder") {
-                let dir = MarkupFile.folder
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                NSWorkspace.shared.open(dir)
+        open(e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true ? fullMenu() : shortMenu())
+    }
+
+    private func open(_ menu: NSMenu) {
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    private func item(_ title: String, key: String = "", _ with: NSEvent.ModifierFlags = [], _ run: @escaping () -> Void) -> NSMenuItem {
+        let i = ClosureMenuItem(title: title, handler: run)
+        i.keyEquivalent = key
+        i.keyEquivalentModifierMask = with
+        return i
+    }
+
+    /// Markup screenshot, Markup clipboard image (only while the clipboard holds a picture or PDF) and UI Design.
+    private func shortMenu() -> NSMenu {
+        let m = NSMenu()
+        m.addItem(item("Markup screenshot", key: "6", [.command, .shift]) { [weak self] in self?.start() })
+        if ClipboardPicture.isThere {
+            m.addItem(item("Markup clipboard image", key: "6", [.command, .option, .shift]) { [weak self] in
+                self?.startFromClipboard()
             })
-            let login = ClosureMenuItem(title: "Start at login") {
-                let s = SMAppService.mainApp
-                do { if s.status == .enabled { try s.unregister() } else { try s.register() } }
-                catch { NSAlert(error: error).runModal() }
+        }
+        m.addItem(item("UI Design", key: "6", [.command, .option]) { DesignerWindow.show() })
+        m.delegate = self
+        return m
+    }
+
+    private func fullMenu() -> NSMenu {
+        let m = NSMenu()
+        m.addItem(item("Markup screenshot", key: "6", [.command, .shift]) { [weak self] in self?.start() })
+        m.addItem(item("Magnifier", key: "7", [.command, .shift]) { [weak self] in self?.toggleMagnifier() })
+        m.addItem(item("Edit tools…") { ToolEditorWindow.show() })
+        m.addItem(item("UI Design", key: "6", [.command, .option]) { DesignerWindow.show() })
+        m.addItem(item("Open the markups folder") {
+            let dir = MarkupFile.folder
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(dir)
+        })
+        let login = item("Start at login") {
+            let s = SMAppService.mainApp
+            do { if s.status == .enabled { try s.unregister() } else { try s.register() } }
+            catch { NSAlert(error: error).runModal() }
+        }
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        m.addItem(login)
+        m.addItem(.separator())
+        m.addItem(item("About ScreenVibe") {
+            let credit = NSAttributedString(string: "Created by Hanaan",
+                attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor,
+                             .paragraphStyle: { let p = NSMutableParagraphStyle(); p.alignment = .center; return p }()])
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.orderFrontStandardAboutPanel(options: [.credits: credit])
+        })
+        m.addItem(item("Quit ScreenVibe") { NSApp.terminate(nil) })
+        return m
+    }
+
+    /// Markup clipboard image, or ⌘⌥⇧6: the clipboard's picture, or a PDF's first page, in place of the screen.
+    func startFromClipboard() {
+        guard overlay == nil, !starting else { return }
+        let screen = Capture.screenUnderMouse()
+        guard let picture = ClipboardPicture.read(), let staged = Capture.stage(picture, on: screen) else {
+            Toast.show("No picture or PDF on the clipboard", on: screen)
+            return
+        }
+        let o = OverlayController(frozen: staged.frozen)
+        o.onClose = { [weak self] in self?.overlay = nil }
+        overlay = o
+        o.show()
+        o.canvas.restore(crop: staged.crop, marks: [])
+    }
+
+    /// Test only: Markup clipboard image on the stand-in clipboard (`SCREENVIBE_DEMO_CLIP`). Says where the picture
+    /// goes and writes the clean picture to `SCREENVIBE_DUMP_CLEAN`. With `SCREENVIBE_DUMP` it also opens the markup
+    /// and pictures it there; without, nothing shows on screen.
+    private func clipDemo() {
+        let env = ProcessInfo.processInfo.environment
+        func report(_ f: Frozen, _ c: CGRect) {
+            print("scale \(f.scale), box \(c.origin.x),\(c.origin.y) \(c.width)×\(c.height), screen \(f.image.width)×\(f.image.height) px")
+            print("in: \([f.context.app, f.context.window, f.context.document ?? ""].filter { !$0.isEmpty }.joined(separator: " — "))")
+            if let path = env["SCREENVIBE_DUMP_CLEAN"], let clean = Output.cleanPicture(frozen: f, crop: c) {
+                try? Output.png(clean)?.write(to: URL(fileURLWithPath: path))
             }
-            login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-            m.addItem(login)
-            m.addItem(.separator())
-            m.addItem(ClosureMenuItem(title: "About ScreenVibe") {
-                let credit = NSAttributedString(string: "Created by Hanaan",
-                    attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor,
-                                 .paragraphStyle: { let p = NSMutableParagraphStyle(); p.alignment = .center; return p }()])
-                NSApp.activate(ignoringOtherApps: true)
-                NSApp.orderFrontStandardAboutPanel(options: [.credits: credit])
-            })
-            m.addItem(ClosureMenuItem(title: "Quit ScreenVibe") { NSApp.terminate(nil) })
-            statusItem.menu = m
-            statusItem.button?.performClick(nil)
-            statusItem.menu = nil
-        } else {
-            start()
+        }
+        print("clipboard holds a picture: \(ClipboardPicture.isThere)")
+        guard let dump = env["SCREENVIBE_DUMP"] else {
+            if let p = ClipboardPicture.read(), let s = Capture.stage(p, on: Capture.screenUnderMouse()) {
+                report(s.frozen, s.crop)
+            } else {
+                print("nothing to open")
+            }
+            exit(0)
+        }
+        startFromClipboard()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let o = self?.overlay else { print("no markup opened"); exit(0) }
+            let v = o.canvas
+            report(o.frozen, v.outputArea)
+            if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dump))
+            }
+            exit(0)
+        }
+    }
+
+    /// Test only: opens the short list as a click would, says what it holds and which item is lit, closes it and
+    /// quits. (macOS won't picture a menu's window, so there is no dump.)
+    private func menuDemo() {
+        // Whatever happens to the menu, the test copy goes away.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 6) { print("menu test gave up"); fflush(stdout); exit(1) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self else { return }
+            let m = shortMenu()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                for i in m.items {
+                    let f = i.keyEquivalentModifierMask
+                    let keys = (f.contains(.option) ? "⌥" : "") + (f.contains(.shift) ? "⇧" : "") + (f.contains(.command) ? "⌘" : "")
+                    print("item: \(i.title)  \(keys)\(i.keyEquivalent)")
+                }
+                print("lit: \(m.highlightedItem?.title ?? "none")")
+                fflush(stdout)
+                m.cancelTracking()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { exit(0) }
+            }
+            open(m)
         }
     }
 
@@ -389,6 +494,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         img.size = CGSize(width: 18, height: 18)
         img.isTemplate = true
         return img
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    /// The short list opens with Markup screenshot lit, so Return starts it. AppKit has no public call for this.
+    func menuWillOpen(_ menu: NSMenu) {
+        let light = NSSelectorFromString("highlightItem:")
+        guard let first = menu.items.first, menu.responds(to: light) else { return }
+        RunLoop.main.perform(inModes: [.eventTracking]) { menu.perform(light, with: first) }
     }
 }
 

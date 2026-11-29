@@ -61,4 +61,58 @@ enum Capture {
                               title: w[kCGWindowName as String] as? String ?? "", frame: frame)
         }
     }
+
+    /// A dark screen with one picture on it, in place of a frozen screen: a reopened markup, or the clipboard's
+    /// picture. `crop` is where the picture goes, in top-down points; `draw` gets the same place in the bottom-up
+    /// pixels of the context.
+    static func backdrop(on screen: NSScreen, scale: CGFloat, crop: CGRect, smooth: Bool = true,
+                         draw: (CGContext, CGRect) -> Void) -> CGImage? {
+        let size = screen.frame.size
+        let w = Int(size.width * scale), h = Int(size.height * scale)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.setFillColor(NSColor(white: 0.16, alpha: 1).cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.interpolationQuality = smooth ? .high : .none
+        draw(ctx, CGRect(x: crop.minX * scale, y: CGFloat(h) - crop.maxY * scale,
+                         width: crop.width * scale, height: crop.height * scale))
+        return ctx.makeImage()
+    }
+
+    /// The clipboard's picture in place of the screen. It stands in the middle at its own size, or smaller when the
+    /// screen has no room for that, and the box is set around it.
+    static func stage(_ picture: ClipboardPicture.Found, on screen: NSScreen) -> (frozen: Frozen, crop: CGRect)? {
+        let size = screen.frame.size, base = screen.backingScaleFactor
+        // Room is left around it for the tools on the left and the buttons underneath.
+        let room = CGSize(width: max(200, size.width - 280), height: max(200, size.height - 180))
+        let own = picture.points
+        let fit = min(1, room.width / own.width, room.height / own.height)
+        var shown = CGSize(width: own.width * fit, height: own.height * fit)
+        func wholePoints(_ s: CGSize) -> CGSize { CGSize(width: max(1, s.width.rounded()), height: max(1, s.height.rounded())) }
+        // Pixels per point: a whole number, so "2×" in the message is exact, and at most 4 to keep the picture light.
+        var scale = base
+        if let px = picture.pixels {
+            let needed = px.width / shown.width
+            if needed.rounded() >= base, needed.rounded() <= 4, abs(needed - needed.rounded()) < 0.01 {
+                // Its own pixels, one for one: a screenshot stays as sharp as it was.
+                scale = needed.rounded()
+                shown = CGSize(width: px.width / scale, height: px.height / scale)
+            } else {
+                scale = min(4, max(base, needed.rounded(.up)))
+                shown = wholePoints(shown)
+            }
+        } else {
+            // A PDF page made smaller to fit is drawn with more pixels, so its small print can still be read.
+            scale = min(4, max(base, (base / fit).rounded(.up)))
+            shown = wholePoints(shown)
+        }
+        let crop = CGRect(x: ((size.width - shown.width) / 2).rounded(.down), y: ((size.height - shown.height) / 2).rounded(.down),
+                          width: shown.width, height: shown.height)
+        // Doubling a small picture keeps its pixels square; any other resize is smoothed.
+        let grown = picture.pixels.map { shown.width * scale / $0.width } ?? 0
+        let smooth = grown < 1 || abs(grown - grown.rounded()) > 0.001
+        guard let image = backdrop(on: screen, scale: scale, crop: crop, smooth: smooth, draw: picture.draw) else { return nil }
+        return (Frozen(screen: screen, image: image, scale: scale, windows: [], context: picture.context), crop)
+    }
 }

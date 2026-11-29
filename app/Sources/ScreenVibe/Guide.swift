@@ -17,7 +17,7 @@ enum Guide {
 
         ## What each markup holds
 
-        - **In**: what was in front when the screen froze, joined by dashes: the app, its window title, the web address when it is a browser, and the open file when the app reports one. Each appears only when ScreenVibe could tell. "under the picture" names the app under the picture, when it is not the front app.
+        - **In**: what was in front when the screen froze, joined by dashes: the app, its window title, the web address when it is a browser, and the open file when the app reports one. Each appears only when ScreenVibe could tell. "under the picture" names the app under the picture, when it is not the front app. "Clipboard image" or "Clipboard PDF" means the user marked up a picture or a PDF's first page from the clipboard, not the screen; the file follows when they copied a file.
         - **Pictures**: marked.png is the boxed area with the marks drawn on it; each mark has a numbered circle. clean.png, in the same folder, is the same area with no marks, so you can see what is under them. The number in brackets is how many pixels make a point.
         - **Note**: the user's note about the whole markup, when there is one.
         - **Numbered lines**: one for each mark, matching the numbers in the marked picture.
