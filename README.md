@@ -60,6 +60,7 @@ A markup points Claude at pictures in `~/.screenvibe`, outside your project, so 
 
 - Click the **ScreenVibe** icon in the menu bar and choose **Markup screenshot** (it's lit, so Return works too), or press ⌘⇧6. The screen freezes.
 - To mark up a picture instead, copy it (or a PDF, or a picture or PDF file in Finder) and choose **Markup clipboard image**, or press ⌘⌥⇧6. It opens in the middle of a dark screen at its own size, or smaller if it doesn't fit; a PDF opens at page 1. The item shows only while the clipboard holds one.
+- To look closer, pinch on the trackpad or press ⌘+ and ⌘−; ⌘0 shows the whole screen again. Scroll with two fingers or the mouse wheel. The picture, the box and the marks grow together; the tools stay put. 100% is the picture's own size, and zoom goes up to 800%. While zoomed in, a pill at the top shows the percent: − and + step it, and a click on the percent goes back. Zoom is only for looking: Send and Copy still give the whole box.
 - **UI Design** (⌘⌥6) opens the UI designer. Right-click the icon for the rest: Magnifier, Edit tools, the markups folder, Start at login, About and Quit.
 - The whole screen starts as the picture. To send less, pick **Crop (K)** and drag a box, or drag its edges and corners. Hold Space and drag to move the box, with any tool.
 - Mark it with the tools: Remove, Wording, Button, Popup, ⋯ menu, Checkbox, Move, Copy+move, Note, Rect or Oval, Arrow or Line, Pen, Magnify, or your own. The Rect tile and the Arrow tile each hold a pair: click the tile to draw with the shape it shows; click it again, or hold it, to pick the other. Magnify works like Preview's loupe: click a spot, or drag from the spot to where the big circle should go. A small circle marks the spot and two lines join it to the big circle, which shows it magnified. Drag either circle to move it; drag the green dot, or scroll over the big circle, to zoom. A Popup is drawn open: click its title or any choice to change it; Return goes to the next choice, and in the last one adds another. A Checkbox's label is edited the same way; click its square to show it checked. For the ⋯ menu, type one item per line.
@@ -108,6 +109,7 @@ The code is small and plain. Where things live:
 | `app/Sources/ScreenVibe/main.swift` | Menu bar icon and its list, ⌘⇧6 and ⌘⌥⇧6, start of a markup |
 | `app/Sources/ScreenVibe/ClipboardPicture.swift` | The clipboard's picture or PDF page, for Markup clipboard image |
 | `app/Sources/ScreenVibe/Overlay.swift` | The frozen screen, drawing, selecting, keys, the palettes' contents |
+| `app/Sources/ScreenVibe/Zoom.swift` | Zoom levels and the zoom pill |
 | `app/Sources/ScreenVibe/Marks.swift` | How each mark looks, and the colors |
 | `app/Sources/ScreenVibe/Tools.swift` | The built-in tools and their meanings |
 | `app/Sources/ScreenVibe/Palette.swift` | The floating palettes |

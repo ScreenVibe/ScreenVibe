@@ -193,7 +193,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let dump = ProcessInfo.processInfo.environment["SCREENVIBE_DUMP"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 let v = o.canvas
-                if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                if o.demoZoom() {
+                    o.demoInput()
+                    o.dumpView(to: dump)
+                    fflush(stdout)
+                } else if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                     v.cacheDisplay(in: v.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dump))
                 }
@@ -349,6 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay = o
         o.show()
         o.canvas.restore(crop: staged.crop, marks: [])
+        o.usePicture(picture, at: staged.crop)
     }
 
     /// Test only: Markup clipboard image on the stand-in clipboard (`SCREENVIBE_DEMO_CLIP`). Says where the picture
@@ -377,7 +382,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let o = self?.overlay else { print("no markup opened"); exit(0) }
             let v = o.canvas
             report(o.frozen, v.outputArea)
-            if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            if o.demoZoom() {
+                o.demoInput()
+                o.dumpView(to: dump)
+            } else if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                 v.cacheDisplay(in: v.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dump))
             }

@@ -11,6 +11,11 @@ final class OverlayController {
     let frozen: Frozen
     let window: OverlayWindow
     let canvas: Canvas
+    /// Shows the canvas, zoomed and scrolled; the canvas itself stays the size of the screen.
+    let scroll = NSScrollView()
+    private let root = OverlayRoot()
+    private let pill = ZoomPill()
+    private var zoomObservers: [Any] = []
     let toolsPalette = Palette(key: "tools")
     let actionsPalette = Palette(key: "actions")
     var onClose: (() -> Void)?
@@ -35,8 +40,48 @@ final class OverlayController {
         window.acceptsMouseMovedEvents = true
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         canvas = Canvas(frozen: frozen)
-        window.contentView = canvas
+        root.frame = CGRect(origin: .zero, size: frozen.screen.frame.size)
+        scroll.frame = root.bounds
+        scroll.autoresizingMask = [.width, .height]
+        scroll.documentView = canvas
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .black
+        scroll.allowsMagnification = true
+        scroll.minMagnification = 1
+        scroll.maxMagnification = 8
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.usesPredominantAxisScrolling = false
+        scroll.horizontalScrollElasticity = .none
+        scroll.verticalScrollElasticity = .none
+        scroll.contentView.postsBoundsChangedNotifications = true
+        root.addSubview(scroll)
+        window.contentView = root
         canvas.controller = self
+        canvas.chrome = root
+        pill.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        pill.onStep = { [weak self] in self?.zoom(by: $0) }
+        pill.onWhole = { [weak self] in self?.zoomWhole() }
+        let center = NotificationCenter.default
+        zoomObservers = [
+            center.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) {
+                [weak self] _ in self?.viewChanged()
+            },
+            center.addObserver(forName: NSScrollView.willStartLiveMagnifyNotification, object: scroll, queue: .main) {
+                [weak self] _ in self?.canvas.live = true
+            },
+            center.addObserver(forName: NSScrollView.didEndLiveMagnifyNotification, object: scroll, queue: .main) {
+                [weak self] _ in self?.canvas.live = false
+            },
+            center.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: scroll, queue: .main) {
+                [weak self] _ in self?.canvas.live = true
+            },
+            center.addObserver(forName: NSScrollView.didEndLiveScrollNotification, object: scroll, queue: .main) {
+                [weak self] _ in self?.canvas.live = false
+            },
+        ]
 
         for p in [toolsPalette, actionsPalette] {
             p.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
@@ -54,6 +99,7 @@ final class OverlayController {
 
     deinit {
         if let toolsObserver { NotificationCenter.default.removeObserver(toolsObserver) }
+        zoomObservers.forEach(NotificationCenter.default.removeObserver)
     }
 
     func show() {
@@ -74,8 +120,117 @@ final class OverlayController {
         sendWindow = nil
         toolsPalette.orderOut(nil)
         actionsPalette.orderOut(nil)
+        pill.orderOut(nil)
         window.orderOut(nil)
         onClose?()
+    }
+
+    // MARK: zoom
+
+    /// The clipboard's picture, staged at `rect`: its own size sets what 100% is, and unless the frozen screen holds its
+    /// pixels one for one, zooming in draws from the picture itself (a PDF always).
+    func usePicture(_ p: ClipboardPicture.Found, at rect: CGRect) {
+        canvas.ownScale = min(1, rect.width / p.points.width)
+        if p.pixels.map({ abs($0.width - rect.width * frozen.scale) > 0.5 }) ?? true {
+            canvas.sharp = (rect, p.pixels, p.draw)
+        }
+        scroll.maxMagnification = min(40, max(1, 8 / canvas.ownScale))
+    }
+
+    /// One step in (+1) or out (−1), around the middle of what shows.
+    func zoom(by step: Int) {
+        setZoom(ZoomSteps.next(from: scroll.magnification, by: step, own: canvas.ownScale, most: scroll.maxMagnification))
+    }
+
+    func zoomWhole() { setZoom(1) }
+
+    func setZoom(_ m: CGFloat, at p: CGPoint? = nil) {
+        let v = canvas.visibleRect
+        scroll.setMagnification(min(max(1, m), scroll.maxMagnification), centeredAt: p ?? CGPoint(x: v.midX, y: v.midY))
+        viewChanged()
+    }
+
+    /// The zoom in percent of the picture's own size.
+    var percent: Int { Int((scroll.magnification * canvas.ownScale * 100).rounded()) }
+
+    private func viewChanged() {
+        guard !closed else { return }
+        pill.show(scroll.magnification > 1.001 ? percent : nil, on: frozen.screen)
+        canvas.viewChanged()
+    }
+
+    /// Test only: zooms to `SCREENVIBE_DEMO_ZOOM` percent around `SCREENVIBE_DEMO_AT` ("x,y" on the canvas). Says
+    /// whether it did, so the dump pictures the zoomed view; `SCREENVIBE_DUMP_PILL` pictures the pill.
+    func demoZoom() -> Bool {
+        let env = ProcessInfo.processInfo.environment
+        guard let z = env["SCREENVIBE_DEMO_ZOOM"].flatMap(Double.init) else { return false }
+        let at = env["SCREENVIBE_DEMO_AT"]?.split(separator: ",").compactMap { Double($0) }
+        setZoom(CGFloat(z) / 100 / canvas.ownScale, at: at?.count == 2 ? CGPoint(x: at![0], y: at![1]) : nil)
+        if let path = env["SCREENVIBE_DUMP_PILL"] { pill.dump(to: path) }
+        let o = canvas.visibleRect.origin, px = scroll.magnification * window.backingScaleFactor
+        print("zoom \(percent)%, showing \(canvas.visibleRect.integral), corner in screen pixels \(o.x * px), \(o.y * px)")
+        return true
+    }
+
+    /// Test only: `SCREENVIBE_DEMO_INPUT`, words apart: "=", "-", "0" are ⌘ keys; "p-", "p0", "p+" click the pill;
+    /// "w:x:y" turns the wheel at a point of the canvas; "nv" clicks the first note button that shows. Says what shows
+    /// after each.
+    func demoInput() {
+        guard let input = ProcessInfo.processInfo.environment["SCREENVIBE_DEMO_INPUT"] else { return }
+        for word in input.split(separator: " ").map(String.init) {
+            let bits = word.split(separator: ":").map(String.init)
+            switch bits[0] {
+            case "=", "-", "0":
+                let code: UInt16 = bits[0] == "=" ? 24 : bits[0] == "-" ? 27 : 29
+                if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                            windowNumber: window.windowNumber, context: nil, characters: bits[0],
+                                            charactersIgnoringModifiers: bits[0], isARepeat: false, keyCode: code) {
+                    window.sendEvent(e)
+                }
+            case "p-", "p0", "p+":
+                let x = bits[0] == "p-" ? 12 : bits[0] == "p+" ? pill.frame.width - 12 : pill.frame.width / 2
+                for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: t, location: CGPoint(x: x, y: 15), modifierFlags: [], timestamp: 0,
+                                                  windowNumber: pill.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                        pill.sendEvent(e)
+                    }
+                }
+            case "w" where bits.count == 3:
+                let p = canvas.convert(CGPoint(x: Double(bits[1]) ?? 0, y: Double(bits[2]) ?? 0), to: nil)
+                let global = window.convertPoint(toScreen: p)
+                let top = NSScreen.screens[0].frame.maxY
+                if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -10, wheel2: 0, wheel3: 0) {
+                    cg.location = CGPoint(x: global.x, y: top - global.y)
+                    cg.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
+                    cg.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
+                    if let e = NSEvent(cgEvent: cg) { window.sendEvent(e) }
+                }
+            case "nv":   // the first mark whose note button shows
+                let vis = canvas.visibleRect
+                if let i = canvas.marks.indices.first(where: { vis.insetBy(dx: 20, dy: 20).contains(MarkDrawing.badgePoint(canvas.marks[$0])) }) {
+                    print("note button of mark \(i) at \(MarkDrawing.badgePoint(canvas.marks[i]))")
+                    let p = canvas.convert(MarkDrawing.badgePoint(canvas.marks[i]), to: nil)
+                    for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let e = NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: 0,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                            window.sendEvent(e)
+                        }
+                    }
+                }
+            default: break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))   // a wheel scroll glides
+            let loupes = canvas.marks.filter { $0.tool?.shape == .loupe }.map { String(format: "%.2f", $0.zoom) }
+            let box = window.contentView?.subviews.first { $0 is TextPrompt }.map { "\($0.frame.integral)" } ?? "none"
+            print("\(word) → \(percent)%, showing \(canvas.visibleRect.integral), pill \(pill.isVisible ? "shown" : "hidden"), loupes \(loupes), question box \(box)")
+        }
+    }
+
+    /// For checking the look: the markup as it shows, zoom and all.
+    func dumpView(to path: String) {
+        guard let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds) else { return }
+        root.cacheDisplay(in: root.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     // MARK: palettes
@@ -253,7 +408,7 @@ final class OverlayController {
 
         if let p = toolsPalette.placedTopLeft, onScreen(p, toolsPalette.frame.size) {
             toolsPalette.moveTopLeft(to: p)
-        } else if let crop = canvas.crop {
+        } else if let crop = canvas.crop.map(canvas.shown) {
             var p: CGPoint
             if toolsPalette.vertical {
                 p = CGPoint(x: crop.minX - tw.width - 12, y: crop.minY)
@@ -276,7 +431,7 @@ final class OverlayController {
 
         if let p = actionsPalette.placedTopLeft, onScreen(p, actionsPalette.frame.size) {
             actionsPalette.moveTopLeft(to: p)
-        } else if let crop = canvas.crop {
+        } else if let crop = canvas.crop.map(canvas.shown) {
             var p = CGPoint(x: crop.maxX - aw.width, y: crop.maxY + 12)
             if p.y + aw.height > screen.height - 8 { p.y = crop.maxY - aw.height - 12 }
             p.x = min(max(8, p.x), screen.width - aw.width - 8)
@@ -423,6 +578,29 @@ final class Canvas: NSView, NSTextFieldDelegate {
     private(set) var cropping = false      // the Crop tool: the only way to resize the picture
     private var spaceDown = false          // space + drag moves the picture's box with any tool
 
+    /// Where the question box and the icon picker go, so they keep their size when zoomed. The canvas itself until the
+    /// controller sets it.
+    weak var chrome: NSView?
+    /// How big the picture's own size is at zoom 1 (a big clipboard picture is made smaller to fit): 100% is 1 / this.
+    var ownScale: CGFloat = 1
+    /// The clipboard's picture itself, where it stands, drawn when zooming in needs more than the frozen screen holds.
+    var sharp: (rect: CGRect, pixels: CGSize?, draw: (CGContext, CGRect) -> Void)? { didSet { tile = nil } }
+    /// A part of `sharp` drawn at the zoom it was last needed at, a little bigger than what showed.
+    private var tile: (scale: CGFloat, phase: CGPoint, area: CGRect, image: NSImage)?
+    /// A pinch or a trackpad scroll is going on: the tile waits until it ends.
+    var live = false { didSet { if !live && oldValue { needsDisplay = true } } }
+    /// The magnifying circle a scroll began over, which gets the whole scroll.
+    private var wheelLoupe: Int?
+
+    /// 1 shows the whole screen; more is zoomed in.
+    var zoom: CGFloat { enclosingScrollView?.magnification ?? 1 }
+
+    /// A rect of the canvas where it shows on the screen now, in top-down points: zoom and scroll counted.
+    func shown(_ r: CGRect) -> CGRect {
+        guard let root = window?.contentView, root !== self else { return r }
+        return convert(r, to: root)
+    }
+
     /// What the picture covers: the box, or the whole screen when no box was drawn.
     var outputArea: CGRect { crop ?? bounds }
 
@@ -470,7 +648,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
             NSCursor.openHand.set(); return
         }
         if cropping, let c = crop {
-            if let k = cropHandles(c).firstIndex(where: { near(p, $0) }) { Cursors.resize(handle: k).set() }
+            if let k = cropHandles(c).firstIndex(where: { near(p, $0, 8 / zoom) }) { Cursors.resize(handle: k).set() }
             else { NSCursor.crosshair.set() }
             return
         }
@@ -614,7 +792,15 @@ final class Canvas: NSView, NSTextFieldDelegate {
     // MARK: drawing
 
     override func draw(_ dirtyRect: NSRect) {
+        let z = zoom
+        let device = z * (window?.backingScaleFactor ?? frozen.screen.backingScaleFactor)
+        // Zoomed in far enough that each pixel covers two or more of the screen's: they show as squares, not blurred.
+        let gc = NSGraphicsContext.current
+        let interpolation = gc?.imageInterpolation ?? .default
+        if device >= 2 * frozen.scale { gc?.imageInterpolation = .none }
         background.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        gc?.imageInterpolation = interpolation
+        if device > frozen.scale * 1.01 { drawSharp(scale: device) }
         MarkDrawing.backdrop = (frozen.image, frozen.scale, .zero)
         defer { MarkDrawing.backdrop = nil }
         NSGraphicsContext.current?.compositingOperation = .sourceOver
@@ -624,8 +810,9 @@ final class Canvas: NSView, NSTextFieldDelegate {
             dim.windingRule = .evenOdd
             NSColor.black.withAlphaComponent(0.38).setFill()
             dim.fill()
-            let border = NSBezierPath(rect: c.insetBy(dx: -0.75, dy: -0.75))
-            border.lineWidth = 1.5
+            // The box's line and handles keep their size on the screen at any zoom.
+            let border = NSBezierPath(rect: c.insetBy(dx: -0.75 / z, dy: -0.75 / z))
+            border.lineWidth = 1.5 / z
             NSColor.white.setStroke()
             border.stroke()
             if cropping {
@@ -652,29 +839,91 @@ final class Canvas: NSView, NSTextFieldDelegate {
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold),
                                                     .foregroundColor: NSColor.white]
         let sz = s.size(withAttributes: attrs)
-        var r = CGRect(x: c.maxX - sz.width - 18, y: c.maxY + 8, width: sz.width + 18, height: sz.height + 8)
-        if r.maxY > bounds.height - 4 { r.origin.y = c.maxY - r.height - 8 }
+        // Drawn at its normal size on the screen, whatever the zoom: laid out in screen points from the box's corner.
+        let z = zoom
+        var r = CGRect(x: -sz.width - 18, y: 8, width: sz.width + 18, height: sz.height + 8)
+        if c.maxY + r.maxY / z > visibleRect.maxY - 4 / z { r.origin.y = -r.height - 8 }
+        NSGraphicsContext.saveGraphicsState()
+        let t = NSAffineTransform()
+        t.translateX(by: c.maxX, yBy: c.maxY)
+        t.scale(by: 1 / z)
+        t.concat()
         NSColor(hex: "#1A73E8")!.setFill()
         NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
         s.draw(at: CGPoint(x: r.minX + 9, y: r.minY + 4), withAttributes: attrs)
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     private func drawMarquee(_ r: CGRect) {
+        let z = zoom
         let p = NSBezierPath(rect: r)
-        p.lineWidth = 1.5
+        p.lineWidth = 1.5 / z
         NSColor.black.setStroke()
         p.stroke()
-        p.setLineDash([5, 4], count: 2, phase: 0)
+        p.setLineDash([5 / z, 4 / z], count: 2, phase: 0)
         NSColor.white.setStroke()
         p.stroke()
     }
 
+    /// The clipboard's picture drawn from itself, sharp at this zoom. While a pinch or scroll is going on, a tile that
+    /// no longer covers what shows waits for it to end; the frozen screen shows meanwhile.
+    private func drawSharp(scale px: CGFloat) {
+        guard let s = sharp else { return }
+        let vis = visibleRect, need = vis.intersection(s.rect)
+        guard !need.isNull, need.width > 0, need.height > 0 else { return }
+        // The screen's pixels, counted from the corner of what shows.
+        let gx = vis.minX * px, gy = vis.minY * px
+        func part(_ v: CGFloat) -> CGFloat { ((v - v.rounded()) * 1000).rounded() / 1000 }   // past a whole pixel
+        let phase = CGPoint(x: part(gx), y: part(gy))
+        if let t = tile, t.scale == px, t.phase == phase && t.area.contains(need) || live {
+            t.image.draw(in: t.area, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            return
+        }
+        guard !live else { return }
+        // A margin around what shows, so a short scroll needs no new tile; none when that would be too many pixels.
+        var area = vis.insetBy(dx: -vis.width * 0.15, dy: -vis.height * 0.15).intersection(s.rect)
+        if area.width * area.height * px * px > 24_000_000 { area = need }
+        // On the screen's own pixels, so the tile is not resampled again.
+        let x0 = gx + (area.minX * px - gx).rounded(.down), y0 = gy + (area.minY * px - gy).rounded(.down)
+        let w = Int((area.maxX * px - x0).rounded(.up)), h = Int((area.maxY * px - y0).rounded(.up))
+        guard w > 0, h > 0, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        let exact = CGRect(x: x0 / px, y: y0 / px, width: CGFloat(w) / px, height: CGFloat(h) / px)
+        // The picture's place in the tile's bottom-up pixels.
+        var r = CGRect(x: s.rect.minX * px - x0, y: CGFloat(h) + y0 - s.rect.maxY * px,
+                       width: s.rect.width * px, height: s.rect.height * px)
+        if let own = s.pixels {
+            // When each of its pixels covers a whole number of the screen's, it is moved by less than one of them so
+            // they line up: 100% shows a screenshot exactly as it was. Its pixels show as squares from 200% on.
+            let k = px * s.rect.width / own.width
+            if k >= 0.98, abs(k - k.rounded()) < 0.02 {
+                r = CGRect(x: r.minX.rounded(), y: r.minY.rounded(), width: own.width * k.rounded(), height: own.height * k.rounded())
+            }
+            ctx.interpolationQuality = k >= 1.98 ? .none : .high
+        }
+        s.draw(ctx, r)
+        guard let cg = ctx.makeImage() else { return }
+        let image = NSImage(cgImage: cg, size: exact.size)
+        tile = (px, phase, exact, image)
+        image.draw(in: exact, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    /// The zoom or the scroll changed: the question box follows its mark, the icon picker closes.
+    func viewChanged() {
+        placeEditor()
+        if let picker = iconPicker { picker.removeFromSuperview(); iconPicker = nil }
+    }
+
     private func drawHandle(_ p: CGPoint) {
-        let r = CGRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)
+        let z = zoom
+        let r = CGRect(x: p.x - 4.5 / z, y: p.y - 4.5 / z, width: 9 / z, height: 9 / z)
         NSColor.white.setFill()
         NSBezierPath(ovalIn: r).fill()
         NSColor.darkGray.setStroke()
-        NSBezierPath(ovalIn: r).stroke()
+        let ring = NSBezierPath(ovalIn: r)
+        ring.lineWidth = 1 / z
+        ring.stroke()
     }
 
     /// Corners first (0-3: tl, tr, bl, br), then edge middles (4-7: top, bottom, left, right).
@@ -736,7 +985,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
         }
         if cropping {
             pushUndo()
-            if let k = cropHandles(c).firstIndex(where: { near(p, $0) }) { drag = .resizingCrop(handle: k) }
+            if let k = cropHandles(c).firstIndex(where: { near(p, $0, 8 / zoom) }) { drag = .resizingCrop(handle: k) }
             else { drag = .makingCrop(p) }
             return
         }
@@ -957,10 +1206,11 @@ final class Canvas: NSView, NSTextFieldDelegate {
 
     /// The LEAP icons under a button's icon badge.
     func openIconPicker(for i: Int) {
-        let b = MarkDrawing.iconBadgePoint(marks[i]), size = IconPicker.size
+        let host = chrome ?? self
+        let b = convert(MarkDrawing.iconBadgePoint(marks[i]), to: host), size = IconPicker.size, room = host.bounds
         var o = CGPoint(x: b.x - 11, y: b.y + 15)
-        o.x = min(max(bounds.minX + 6, o.x), bounds.maxX - size.width - 6)
-        if o.y + size.height > bounds.maxY - 6 { o.y = b.y - 15 - size.height }
+        o.x = min(max(room.minX + 6, o.x), room.maxX - size.width - 6)
+        if o.y + size.height > room.maxY - 6 { o.y = b.y - 15 - size.height }
         let picker = IconPicker(at: o, current: marks[i].icon) { [weak self] id in
             guard let self, i < self.marks.count else { return }
             self.pushUndo()
@@ -968,7 +1218,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
             self.iconPicker = nil
             self.needsDisplay = true
         }
-        addSubview(picker)
+        host.addSubview(picker)
         iconPicker = picker
     }
 
@@ -982,14 +1232,20 @@ final class Canvas: NSView, NSTextFieldDelegate {
     /// A new magnifying circle's width.
     static let loupeSize: CGFloat = 180
 
-    /// The wheel over a magnifying circle changes its zoom.
+    /// The wheel over a magnifying circle changes its zoom; anywhere else it scrolls the zoomed view. A trackpad scroll
+    /// stays with where it began, so scrolling across a circle doesn't change it.
     override func scrollWheel(with event: NSEvent) {
-        let p = point(event)
-        guard let i = marks.indices.reversed().first(where: { marks[$0].tool?.shape == .loupe && MarkDrawing.loupeCircle(marks[$0]).contains(p) })
-        else { super.scrollWheel(with: event); return }
+        if event.phase.contains(.began) || event.phase.contains(.mayBegin) || (event.phase.isEmpty && event.momentumPhase.isEmpty) {
+            let p = point(event)
+            wheelLoupe = marks.indices.reversed().first { marks[$0].tool?.shape == .loupe && MarkDrawing.loupeCircle(marks[$0]).contains(p) }
+        }
+        guard let i = wheelLoupe, i < marks.count, marks[i].tool?.shape == .loupe else { super.scrollWheel(with: event); return }
         marks[i].zoom = min(8, max(1.2, marks[i].zoom * pow(1.02, event.scrollingDeltaY)))
         needsDisplay = true
     }
+
+    /// A two-finger double tap does nothing: zoom is by pinching, ⌘+ and ⌘−.
+    override func smartMagnify(with event: NSEvent) {}
 
     // MARK: keys
 
@@ -1025,6 +1281,10 @@ final class Canvas: NSView, NSTextFieldDelegate {
             return
         default: break
         }
+        if cmd, let step = Self.zoomStep(for: event) {
+            if step == 0 { controller?.zoomWhole() } else { controller?.zoom(by: step) }
+            return
+        }
         if cmd {
             switch chars {
             case "z": undo()
@@ -1042,6 +1302,22 @@ final class Canvas: NSView, NSTextFieldDelegate {
             return
         }
         super.keyDown(with: event)
+    }
+
+    /// ⌘+ (or ⌘=) is +1, ⌘− is −1, ⌘0 is 0 (the whole screen); nil for any other key. The keypad's keys count too.
+    static func zoomStep(for event: NSEvent) -> Int? {
+        switch event.charactersIgnoringModifiers {
+        case "+", "=": return 1
+        case "-": return -1
+        case "0": return 0
+        default: break
+        }
+        switch event.keyCode {
+        case 24, 69: return 1
+        case 27, 78: return -1
+        case 29, 82: return 0
+        default: return nil
+        }
     }
 
     /// The key's letter: the typed one on Latin layouts (so AZERTY's A is A), else the letter at that key on a US
@@ -1179,18 +1455,25 @@ final class Canvas: NSView, NSTextFieldDelegate {
             prompt = TextPrompt(question: question, text: m.text, color: m.color)
         }
         prompt.isNote = note
-        let a = m.area
-        var origin = CGPoint(x: a.minX, y: a.maxY + 8)
-        if origin.y + prompt.frame.height > bounds.height - 8 { origin.y = max(8, a.minY - prompt.frame.height - 8) }
-        origin.x = min(max(8, origin.x), bounds.width - prompt.frame.width - 8)
-        prompt.setFrameOrigin(origin)
         prompt.index = i
         prompt.isNew = isNew
         prompt.field.delegate = self
-        addSubview(prompt)
+        (chrome ?? self).addSubview(prompt)
         editor = prompt
+        placeEditor()
         needsDisplay = true
         window?.makeFirstResponder(prompt.field)
+    }
+
+    /// The question box just under its mark (above it when there is no room), kept on the screen.
+    private func placeEditor() {
+        guard let prompt = editor, prompt.index < marks.count, let host = prompt.superview else { return }
+        let a = convert(marks[prompt.index].area, to: host), room = host.bounds, size = prompt.frame.size
+        var origin = CGPoint(x: a.minX, y: a.maxY + 8)
+        if origin.y + size.height > room.height - 8 { origin.y = a.minY - size.height - 8 }
+        origin.x = min(max(8, origin.x), room.width - size.width - 8)
+        origin.y = min(max(8, origin.y), room.height - size.height - 8)
+        prompt.setFrameOrigin(origin)
     }
 
     func commitEditor(cancel: Bool = false) {
@@ -1273,7 +1556,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
     func controlTextDidChange(_ note: Notification) {
         guard let e = editor else { return }
         e.fit()
-        if e.frame.maxY > bounds.height - 8 { e.setFrameOrigin(CGPoint(x: e.frame.minX, y: max(8, bounds.height - 8 - e.frame.height))) }
+        let room = (e.superview ?? self).bounds
+        if e.frame.maxY > room.height - 8 { e.setFrameOrigin(CGPoint(x: e.frame.minX, y: max(8, room.height - 8 - e.frame.height))) }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
