@@ -172,9 +172,9 @@ final class OverlayController {
         return true
     }
 
-    /// Test only: `SCREENVIBE_DEMO_INPUT`, words apart: "=", "-", "0" are ⌘ keys; "p-", "p0", "p+" click the pill;
-    /// "w:x:y" turns the wheel at a point of the canvas; "nv" clicks the first note button that shows. Says what shows
-    /// after each.
+    /// Test only: `SCREENVIBE_DEMO_INPUT`, words apart: "=", "-", "0" are ⌘ keys; "k:v" a plain key; "p-", "p0", "p+"
+    /// click the pill; "w:x:y" turns the wheel at a point of the canvas; "nv" clicks the first note button that shows,
+    /// "sv" the first box mark, "pv" the first popup's title. Says what shows after each.
     func demoInput() {
         guard let input = ProcessInfo.processInfo.environment["SCREENVIBE_DEMO_INPUT"] else { return }
         for word in input.split(separator: " ").map(String.init) {
@@ -205,6 +205,23 @@ final class OverlayController {
                     cg.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
                     if let e = NSEvent(cgEvent: cg) { window.sendEvent(e) }
                 }
+            case "k" where bits.count == 2:   // a plain key, such as v for Select
+                if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                            windowNumber: window.windowNumber, context: nil, characters: bits[1],
+                                            charactersIgnoringModifiers: bits[1], isARepeat: false, keyCode: 9) {
+                    window.sendEvent(e)
+                }
+            case "sv", "pv":   // select the first box mark that shows / edit the first popup's title that shows
+                if let (i, at) = canvas.demoTarget(popup: bits[0] == "pv") {
+                    print("clicking mark \(i) at \(at)")
+                    let p = canvas.convert(at, to: nil)
+                    for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let e = NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: 0,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                            window.sendEvent(e)
+                        }
+                    }
+                }
             case "nv":   // the first mark whose note button shows
                 let vis = canvas.visibleRect
                 if let i = canvas.marks.indices.first(where: { vis.insetBy(dx: 20, dy: 20).contains(MarkDrawing.badgePoint(canvas.marks[$0])) }) {
@@ -222,7 +239,8 @@ final class OverlayController {
             RunLoop.current.run(until: Date().addingTimeInterval(0.4))   // a wheel scroll glides
             let loupes = canvas.marks.filter { $0.tool?.shape == .loupe }.map { String(format: "%.2f", $0.zoom) }
             let box = window.contentView?.subviews.first { $0 is TextPrompt }.map { "\($0.frame.integral)" } ?? "none"
-            print("\(word) → \(percent)%, showing \(canvas.visibleRect.integral), pill \(pill.isVisible ? "shown" : "hidden"), loupes \(loupes), question box \(box)")
+            let field = window.contentView?.subviews.first { $0 is NSTextField }.map { " word field \($0.frame.integral)" } ?? ""
+            print("\(word) → \(percent)%, showing \(canvas.visibleRect.integral), pill \(pill.isVisible ? "shown" : "hidden"), loupes \(loupes), question box \(box)\(field)")
         }
     }
 
@@ -595,6 +613,16 @@ final class Canvas: NSView, NSTextFieldDelegate {
     /// 1 shows the whole screen; more is zoomed in.
     var zoom: CGFloat { enclosingScrollView?.magnification ?? 1 }
 
+    /// Marks are drawn and clicked in "shown" units: the canvas times the zoom. Their place stays on the picture while
+    /// everything ScreenVibe draws for them (lines, words, numbers, badges, handles) keeps its size on the screen.
+    private func shown(_ m: Mark) -> Mark { m.scaled(by: zoom) }
+    private func shown(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * zoom, y: p.y * zoom) }
+    /// A rect in shown units, back on the canvas.
+    private func unshown(_ r: CGRect) -> CGRect {
+        let z = zoom
+        return CGRect(x: r.minX / z, y: r.minY / z, width: r.width / z, height: r.height / z)
+    }
+
     /// A rect of the canvas where it shows on the screen now, in top-down points: zoom and scroll counted.
     func shown(_ r: CGRect) -> CGRect {
         guard let root = window?.contentView, root !== self else { return r }
@@ -639,12 +667,13 @@ final class Canvas: NSView, NSTextFieldDelegate {
     private func updateCursor(at p: CGPoint) {
         if spaceDown { NSCursor.openHand.set(); return }
         if aiming != nil { NSCursor.crosshair.set(); return }
-        if marks.indices.contains(where: { near(p, MarkDrawing.badgePoint(marks[$0]), 12) }) { NSCursor.pointingHand.set(); return }
-        if marks.contains(where: { $0.isButton && near(p, MarkDrawing.iconBadgePoint($0), 11) }) { NSCursor.pointingHand.set(); return }
-        if tool == nil, let s = selected, s < marks.count, marks[s].tool?.shape == .loupe, near(p, MarkDrawing.zoomHandle(marks[s]), 9) {
+        let v = shown(p), seen = marks.map(shown)
+        if seen.contains(where: { near(v, MarkDrawing.badgePoint($0), 12) }) { NSCursor.pointingHand.set(); return }
+        if seen.contains(where: { $0.isButton && near(v, MarkDrawing.iconBadgePoint($0), 11) }) { NSCursor.pointingHand.set(); return }
+        if tool == nil, let s = selected, s < seen.count, seen[s].tool?.shape == .loupe, near(v, MarkDrawing.zoomHandle(seen[s]), 9) {
             NSCursor.pointingHand.set(); return
         }
-        if tool == nil, marks.contains(where: { $0.tool?.shape == .loupe && MarkDrawing.onSpot($0, p) }) {
+        if tool == nil, seen.contains(where: { $0.tool?.shape == .loupe && MarkDrawing.onSpot($0, v) }) {
             NSCursor.openHand.set(); return
         }
         if cropping, let c = crop {
@@ -653,19 +682,19 @@ final class Canvas: NSView, NSTextFieldDelegate {
             return
         }
         guard tool == nil else { NSCursor.crosshair.set(); return }
-        if let i = marks.indices.reversed().first(where: { MarkDrawing.part(of: marks[$0], at: p) != nil }),
-           let part = MarkDrawing.part(of: marks[i], at: p) {
+        if let i = seen.indices.reversed().first(where: { MarkDrawing.part(of: seen[$0], at: v) != nil }),
+           let part = MarkDrawing.part(of: seen[i], at: v) {
             (part == .check ? NSCursor.pointingHand : NSCursor.iBeam).set()
             return
         }
-        if let s = selected, s < marks.count {
-            let m = marks[s]
-            if m.isBoxArrow, let k = m.target.corners.firstIndex(where: { near(p, $0) }) { Cursors.resize(handle: k).set(); return }
-            if m.tool?.shape.isLine == true || m.isBoxArrow, near(p, m.end) { Cursors.move.set(); return }
+        if let s = selected, s < seen.count {
+            let m = seen[s]
+            if m.isBoxArrow, let k = m.target.corners.firstIndex(where: { near(v, $0) }) { Cursors.resize(handle: k).set(); return }
+            if m.tool?.shape.isLine == true || m.isBoxArrow, near(v, m.end) { Cursors.move.set(); return }
             if m.tool?.shape != .pen, m.tool?.shape != .text, m.tool?.shape.isLine != true,
-               let k = m.area.corners.firstIndex(where: { near(p, $0) }) { Cursors.resize(handle: k).set(); return }
+               let k = m.area.corners.firstIndex(where: { near(v, $0) }) { Cursors.resize(handle: k).set(); return }
         }
-        if marks.contains(where: { $0.hit(p) }) { Cursors.move.set(); return }
+        if seen.contains(where: { $0.hit(v) }) { Cursors.move.set(); return }
         NSCursor.crosshair.set()
     }
 
@@ -801,8 +830,6 @@ final class Canvas: NSView, NSTextFieldDelegate {
         background.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         gc?.imageInterpolation = interpolation
         if device > frozen.scale * 1.01 { drawSharp(scale: device) }
-        MarkDrawing.backdrop = (frozen.image, frozen.scale, .zero)
-        defer { MarkDrawing.backdrop = nil }
         NSGraphicsContext.current?.compositingOperation = .sourceOver
         if let c = crop {
             let dim = NSBezierPath(rect: bounds)
@@ -826,10 +853,19 @@ final class Canvas: NSView, NSTextFieldDelegate {
             NSColor.black.withAlphaComponent(0.12).setFill()
             bounds.fill()
         }
+        // Marks in shown units (see `shown`); the magnifying circles read the frozen screen in the same units.
+        NSGraphicsContext.saveGraphicsState()
+        let units = NSAffineTransform()
+        units.scale(by: 1 / z)
+        units.concat()
+        MarkDrawing.backdrop = (frozen.image, frozen.scale / z, .zero)
         // The open question box shows its mark's words, so the mark's own bubble stays hidden.
-        MarkDrawing.drawAll(marks, selected: tool == nil && !cropping ? selected : nil,
-                            hideWordsOf: editor?.isNote == false ? editor?.index : nil, badges: true, within: crop)
-        if case .drawing(let m, _) = drag { MarkDrawing.draw(m, number: nil, selected: false) }
+        MarkDrawing.drawAll(marks.map(shown), selected: tool == nil && !cropping ? selected : nil,
+                            hideWordsOf: editor?.isNote == false ? editor?.index : nil, badges: true,
+                            within: crop.map { CGRect(x: $0.minX * z, y: $0.minY * z, width: $0.width * z, height: $0.height * z) })
+        if case .drawing(let m, _) = drag { MarkDrawing.draw(shown(m), number: nil, selected: false) }
+        MarkDrawing.backdrop = nil
+        NSGraphicsContext.restoreGraphicsState()
         if case .marquee = drag, let r = pixelSelection { drawMarquee(r) }
         else if let r = pixelSelection { drawMarquee(r) }
     }
@@ -909,9 +945,27 @@ final class Canvas: NSView, NSTextFieldDelegate {
         image.draw(in: exact, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
-    /// The zoom or the scroll changed: the question box follows its mark, the icon picker closes.
+    /// Test only: a canvas point to click on the first box mark that shows (its middle), or on the title of the first
+    /// popup that shows.
+    func demoTarget(popup: Bool) -> (Int, CGPoint)? {
+        let vis = visibleRect, z = zoom
+        for (i, m) in marks.enumerated() {
+            if popup {
+                guard m.tool?.shape == .popup, let r = MarkDrawing.parts(shown(m)).first(where: { $0.part == .label })?.rect else { continue }
+                let at = CGPoint(x: r.midX / z, y: r.midY / z)
+                if vis.contains(at) { return (i, at) }
+            } else if m.tool?.shape == .box, vis.contains(m.rect.center) {
+                return (i, m.rect.center)
+            }
+        }
+        return nil
+    }
+
+    /// The zoom or the scroll changed: the question box and a word being edited follow their mark; the icon picker
+    /// closes.
     func viewChanged() {
         placeEditor()
+        placeInline()
         if let picker = iconPicker { picker.removeFromSuperview(); iconPicker = nil }
     }
 
@@ -971,11 +1025,12 @@ final class Canvas: NSView, NSTextFieldDelegate {
             iconPicker = nil
             return
         }
-        if let i = marks.indices.reversed().first(where: { marks[$0].isButton && near(p, MarkDrawing.iconBadgePoint(marks[$0]), 11) }) {
+        let v = shown(p), seen = marks.map(shown)
+        if let i = seen.indices.reversed().first(where: { seen[$0].isButton && near(v, MarkDrawing.iconBadgePoint(seen[$0]), 11) }) {
             openIconPicker(for: i)
             return
         }
-        if let i = marks.indices.reversed().first(where: { near(p, MarkDrawing.badgePoint(marks[$0]), 12) }) {
+        if let i = seen.indices.reversed().first(where: { near(v, MarkDrawing.badgePoint(seen[$0]), 12) }) {
             openEditor(for: i, isNew: false, note: true)
             return
         }
@@ -1012,19 +1067,21 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     private func selectDown(at p: CGPoint, crop c: CGRect, clicks: Int) {
+        // What was clicked is found in shown units, as the marks are drawn; drags then work on the canvas.
+        let v = shown(p), seen = marks.map(shown)
         if let s = selected, s < marks.count {
-            let m = marks[s]
-            if m.isBoxArrow, let k = m.target.corners.firstIndex(where: { near(p, $0) }) {
+            let m = seen[s]
+            if m.isBoxArrow, let k = m.target.corners.firstIndex(where: { near(v, $0) }) {
                 pushUndo()
-                marks[s].targetSize = m.target.size
+                marks[s].targetSize = marks[s].target.size
                 drag = .resizingTarget(s, corner: k)
                 return
             }
-            if m.isBoxArrow, near(p, m.end) { pushUndo(); drag = .movingEnd(s); return }
+            if m.isBoxArrow, near(v, m.end) { pushUndo(); drag = .movingEnd(s); return }
             if let t = m.tool, t.shape.isLine {
-                if near(p, m.start) { pushUndo(); drag = .movingStart(s); return }
-                if near(p, m.end) { pushUndo(); drag = .movingEnd(s); return }
-            } else if m.tool?.shape == .loupe, near(p, MarkDrawing.zoomHandle(m), 9) {
+                if near(v, m.start) { pushUndo(); drag = .movingStart(s); return }
+                if near(v, m.end) { pushUndo(); drag = .movingEnd(s); return }
+            } else if m.tool?.shape == .loupe, near(v, MarkDrawing.zoomHandle(m), 9) {
                 pushUndo()
                 drag = .zooming(s, from: p, start: m.zoom)
                 return
@@ -1032,34 +1089,34 @@ final class Canvas: NSView, NSTextFieldDelegate {
                 let a = m.area
                 let corners = [CGPoint(x: a.minX, y: a.minY), CGPoint(x: a.maxX, y: a.minY),
                                CGPoint(x: a.minX, y: a.maxY), CGPoint(x: a.maxX, y: a.maxY)]
-                if let k = corners.firstIndex(where: { near(p, $0) }) {
+                if let k = corners.firstIndex(where: { near(v, $0) }) {
                     pushUndo()
-                    if m.isBoxArrow { marks[s].targetSize = m.target.size }  // the destination keeps its own size
+                    if m.isBoxArrow { marks[s].targetSize = marks[s].target.size }  // the destination keeps its own size
                     drag = .resizing(s, corner: k)
                     return
                 }
             }
         }
-        if let i = marks.indices.reversed().first(where: { marks[$0].hit(p) }) {
+        if let i = seen.indices.reversed().first(where: { seen[$0].hit(v) }) {
             selected = i
             selectedByHand = true
             pixelSelection = nil
-            if let part = MarkDrawing.part(of: marks[i], at: p) {
+            if let part = MarkDrawing.part(of: seen[i], at: v) {
                 if part == .check {
                     pushUndo()
                     marks[i].checked.toggle()
                     needsDisplay = true
                     return
                 }
-                if !marks[i].rect.contains(p) { editPart(i, part); return }  // the title or the open list: edit at once
+                if !seen[i].rect.contains(v) { editPart(i, part); return }  // the title or the open list: edit at once
                 pendingPart = (i, part, p)
             }
             if clicks == 2, marks[i].tool?.shape != .popup, marks[i].tool?.shape != .checkbox, marks[i].tool?.ask != nil {
                 openEditor(for: i, isNew: false)
-            } else if marks[i].isBoxArrow, !marks[i].rect.insetBy(dx: -6, dy: -6).contains(p), marks[i].target.contains(p) {
+            } else if seen[i].isBoxArrow, !seen[i].rect.insetBy(dx: -6, dy: -6).contains(v), seen[i].target.contains(v) {
                 pushUndo()
                 drag = .movingTarget(i, p)  // dragging the destination moves only the destination
-            } else if marks[i].tool?.shape == .loupe, MarkDrawing.onSpot(marks[i], p) {
+            } else if seen[i].tool?.shape == .loupe, MarkDrawing.onSpot(seen[i], v) {
                 pushUndo()
                 drag = .movingSpot(i, p)    // the small circle moves alone; the big one shows what is under it now
             } else {
@@ -1096,7 +1153,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
             case .loupe:
                 // From the spot to where the big circle goes.
                 m.spot = s
-                m.rect = CGRect(x: p.x - Self.loupeSize / 2, y: p.y - Self.loupeSize / 2, width: Self.loupeSize, height: Self.loupeSize)
+                let d = Self.loupeSize / zoom
+                m.rect = CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)
             default: m.rect = CGRect(p1: s, p2: p)
             }
             drag = .drawing(m, s)
@@ -1142,7 +1200,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
             pixelSelection = CGRect(p1: s, p2: p)
         case .zooming(let i, let from, let start):
             // Out from the middle zooms in; back toward it zooms out.
-            let d = ((p.x - from.x) + (p.y - from.y)) / 2
+            let d = ((p.x - from.x) + (p.y - from.y)) / 2 * zoom
             marks[i].zoom = min(8, max(1.2, start * pow(1.015, d)))
         }
         needsDisplay = true
@@ -1159,15 +1217,15 @@ final class Canvas: NSView, NSTextFieldDelegate {
         case .movingCrop:
             break
         case .moving:
-            if let pp = pendingPart, near(point(event), pp.at, 3) { editPart(pp.index, pp.part) }
+            if let pp = pendingPart, near(point(event), pp.at, 3 / zoom) { editPart(pp.index, pp.part) }
         case .drawing(var m, _):
             guard let t = m.tool else { break }
             let a = m.area
             var m = m
             if t.shape == .loupe {
                 m.zoom = 3
-                let s = m.spot ?? m.rect.origin, d = Self.loupeSize
-                if m.spot == nil || hypot(a.midX - s.x, a.midY - s.y) < 6 {
+                let s = m.spot ?? m.rect.origin, d = Self.loupeSize / zoom
+                if m.spot == nil || hypot(a.midX - s.x, a.midY - s.y) < 6 / zoom {
                     // A click: the big circle above and to the right of the spot, or wherever it fits on the screen.
                     m.spot = s
                     let gap: CGFloat = 0.62 * d
@@ -1178,7 +1236,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
                 }
             }
             let a2 = m.area
-            if (t.shape == .pen && m.points.count < 2) || (t.shape != .pen && max(a2.width, a2.height) < 6) { break }
+            if (t.shape == .pen && m.points.count < 2) || (t.shape != .pen && max(a2.width, a2.height) < 6 / zoom) { break }
             pushUndo()
             if t.shape == .popup { m.label = "Label"; m.text = "Item 1\nItem 2" }
             if t.shape == .checkbox { m.text = "Label" }
@@ -1207,7 +1265,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
     /// The LEAP icons under a button's icon badge.
     func openIconPicker(for i: Int) {
         let host = chrome ?? self
-        let b = convert(MarkDrawing.iconBadgePoint(marks[i]), to: host), size = IconPicker.size, room = host.bounds
+        let shownBadge = MarkDrawing.iconBadgePoint(shown(marks[i]))
+        let b = convert(CGPoint(x: shownBadge.x / zoom, y: shownBadge.y / zoom), to: host), size = IconPicker.size, room = host.bounds
         var o = CGPoint(x: b.x - 11, y: b.y + 15)
         o.x = min(max(room.minX + 6, o.x), room.maxX - size.width - 6)
         if o.y + size.height > room.maxY - 6 { o.y = b.y - 15 - size.height }
@@ -1468,7 +1527,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
     /// The question box just under its mark (above it when there is no room), kept on the screen.
     private func placeEditor() {
         guard let prompt = editor, prompt.index < marks.count, let host = prompt.superview else { return }
-        let a = convert(marks[prompt.index].area, to: host), room = host.bounds, size = prompt.frame.size
+        let a = convert(unshown(shown(marks[prompt.index]).area), to: host), room = host.bounds, size = prompt.frame.size
         var origin = CGPoint(x: a.minX, y: a.maxY + 8)
         if origin.y + size.height > room.height - 8 { origin.y = a.minY - size.height - 8 }
         origin.x = min(max(8, origin.x), room.width - size.width - 8)
@@ -1505,8 +1564,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
         selected = i
         var items = marks[i].items
         if case .item(let k) = part, k >= items.count { items.append(""); marks[i].text = items.joined(separator: "\n") }
-        guard var r = MarkDrawing.parts(marks[i]).last(where: { $0.part == part })?.rect else { return }
-        if part == .label, marks[i].tool?.shape == .popup { r = CGRect(x: r.maxX - max(r.width, 110), y: r.minY, width: max(r.width, 110), height: r.height) }
+        guard MarkDrawing.parts(shown(marks[i])).contains(where: { $0.part == part }) else { return }
         let f = NSTextField()
         f.font = part == .label ? MarkDrawing.labelFont : MarkDrawing.itemFont
         f.isBordered = false
@@ -1522,15 +1580,23 @@ final class Canvas: NSView, NSTextFieldDelegate {
         case .item(let k): f.stringValue = marks[i].items[k]
         case .check: return
         }
-        let h = ceil(f.font!.boundingRectForFont.height) + 2
-        f.frame = CGRect(x: r.minX, y: r.midY - h / 2, width: r.width, height: h)
         f.delegate = self
         pushUndo()
-        addSubview(f)
+        (chrome ?? self).addSubview(f)
         inline = (f, i, part)
+        placeInline()
         window?.makeFirstResponder(f)
         f.currentEditor()?.selectAll(nil)
         needsDisplay = true
+    }
+
+    /// The word field right over the word it edits, which keeps its size on the screen at any zoom.
+    private func placeInline() {
+        guard let e = inline, e.index < marks.count, let host = e.field.superview,
+              var r = MarkDrawing.parts(shown(marks[e.index])).last(where: { $0.part == e.part })?.rect else { return }
+        if e.part == .label, marks[e.index].tool?.shape == .popup { r = CGRect(x: r.maxX - max(r.width, 110), y: r.minY, width: max(r.width, 110), height: r.height) }
+        let h = ceil(e.field.font!.boundingRectForFont.height) + 2
+        e.field.frame = convert(unshown(CGRect(x: r.minX, y: r.midY - h / 2, width: r.width, height: h)), to: host)
     }
 
     private func commitInline() {

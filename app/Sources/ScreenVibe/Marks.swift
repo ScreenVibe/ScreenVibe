@@ -106,6 +106,21 @@ struct Mark {
         return area.insetBy(dx: -6, dy: -6).contains(p)
     }
 
+    /// The mark with its place on the picture multiplied by `z`, the rest as it is: drawn in those units, a zoomed-in
+    /// mark stays on its spot while its lines, words and badges keep their size.
+    func scaled(by z: CGFloat) -> Mark {
+        guard z != 1 else { return self }
+        func s(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * z, y: p.y * z) }
+        var m = self
+        m.rect = CGRect(x: rect.minX * z, y: rect.minY * z, width: rect.width * z, height: rect.height * z)
+        m.start = s(start)
+        m.end = s(end)
+        m.points = points.map(s)
+        m.spot = spot.map(s)
+        m.targetSize = targetSize.map { CGSize(width: $0.width * z, height: $0.height * z) }
+        return m
+    }
+
     mutating func offset(by d: CGVector) {
         rect = rect.offsetBy(dx: d.dx, dy: d.dy)
         start = CGPoint(x: start.x + d.dx, y: start.y + d.dy)
