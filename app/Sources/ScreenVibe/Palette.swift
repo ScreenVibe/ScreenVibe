@@ -15,15 +15,23 @@ final class Tile: NSView {
     var tint: NSColor { didSet { needsDisplay = true } }
     private let large: Bool
     private let wide: Bool
+    private let snug: Bool
     private var hovering = false { didSet { needsDisplay = true } }
 
+    /// The size of a square tile; `snug` is the closer-set two-column toolbox.
+    static func size(large: Bool, snug: Bool) -> CGSize {
+        snug ? (large ? CGSize(width: 60, height: 46) : CGSize(width: 26, height: 26))
+             : (large ? CGSize(width: 62, height: 52) : CGSize(width: 28, height: 28))
+    }
+
     /// `wide` tiles show the label beside the symbol (the action buttons in Large size).
-    init(symbol: String, label: String, tint: NSColor = .white, large: Bool, wide: Bool = false) {
+    init(symbol: String, label: String, tint: NSColor = .white, large: Bool, wide: Bool = false, snug: Bool = false) {
         self.symbol = symbol
         self.label = label
         self.tint = tint
         self.large = large
         self.wide = wide
+        self.snug = snug
         super.init(frame: .zero)
         toolTip = label
         translatesAutoresizingMaskIntoConstraints = false
@@ -32,7 +40,7 @@ final class Tile: NSView {
             let w = (label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)]).width
             size = CGSize(width: ceil(w) + (symbol.isEmpty ? 28 : 46), height: 36)
         } else {
-            size = large ? CGSize(width: 62, height: 52) : CGSize(width: 28, height: 28)
+            size = Tile.size(large: large, snug: snug)
         }
         widthAnchor.constraint(equalToConstant: size.width).isActive = true
         heightAnchor.constraint(equalToConstant: size.height).isActive = true
@@ -99,11 +107,11 @@ final class Tile: NSView {
             }
             (label as NSString).draw(at: CGPoint(x: x, y: (bounds.height - ls.height) / 2), withAttributes: labelAttrs)
         } else if let img {
-            let y = large ? bounds.height - img.size.height - 9 : (bounds.height - img.size.height) / 2
+            let y = large ? bounds.height - img.size.height - (snug ? 5 : 9) : (bounds.height - img.size.height) / 2
             tinted(img).draw(in: CGRect(x: (bounds.width - img.size.width) / 2, y: y, width: img.size.width,
                                         height: img.size.height))
             if large {
-                (label as NSString).draw(at: CGPoint(x: (bounds.width - ls.width) / 2, y: 5), withAttributes: labelAttrs)
+                (label as NSString).draw(at: CGPoint(x: (bounds.width - ls.width) / 2, y: snug ? 3 : 5), withAttributes: labelAttrs)
             }
         }
     }
@@ -119,25 +127,32 @@ final class Tile: NSView {
     }
 }
 
-/// The color dots under the tools, two to a row (two rows when the palette is horizontal), after a thin line.
+/// The color dots under the tools, after a thin line: two to a row (two rows when the palette is horizontal), or four
+/// to a row under the two-column toolbox (`paired`).
 final class Swatches: NSView {
     var current: (() -> Swatch?)?
     var onPick: ((Swatch) -> Void)?
     private let large: Bool
     private let vertical: Bool
-    private var dot: CGFloat { large ? 22 : 11 }
-    private var gap: CGFloat { large ? 8 : 4 }
-    private var lead: CGFloat { large ? 12 : 7 }     // room for the line before the dots
+    private let paired: Bool
+    private var dot: CGFloat { paired ? (large ? 20 : 10) : (large ? 22 : 11) }
+    private var gap: CGFloat { paired ? (large ? 7 : 3) : (large ? 8 : 4) }
+    private var lead: CGFloat { paired ? (large ? 9 : 6) : (large ? 12 : 7) }    // room for the line before the dots
+    private var across: Int { paired && vertical ? 4 : 2 }                       // dots across the palette
 
-    init(large: Bool, vertical: Bool) {
+    /// `paired`: under the two-column toolbox, whose `spacing` is the room between its tiles.
+    init(large: Bool, vertical: Bool, paired: Bool = false, spacing: CGFloat = 0) {
         self.large = large
         self.vertical = vertical
+        self.paired = paired
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let tile: CGFloat = large ? 62 : 28
-        let long = lead + 4 * dot + 3 * gap + (large ? 4 : 2)
+        let t = Tile.size(large: large, snug: paired)
+        let tile = paired ? (vertical ? 2 * t.width : 2 * t.height) + spacing : (vertical ? t.width : t.height)
+        let rows = CGFloat(Swatch.all.count / across)
+        let long = lead + rows * dot + (rows - 1) * gap + (paired ? (large ? 2 : 1) : (large ? 4 : 2))
         widthAnchor.constraint(equalToConstant: vertical ? tile : long).isActive = true
-        heightAnchor.constraint(equalToConstant: vertical ? long : (large ? 52 : 28)).isActive = true
+        heightAnchor.constraint(equalToConstant: vertical ? long : tile).isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -146,10 +161,10 @@ final class Swatches: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private func rect(_ k: Int) -> CGRect {
-        let along = k / 2, across = k % 2
+        let along = k / across, side = k % across
         let a = lead + CGFloat(along) * (dot + gap)
-        let mid = (vertical ? bounds.width : bounds.height) / 2
-        let b = across == 0 ? mid - gap / 2 - dot : mid + gap / 2
+        let row = CGFloat(across) * dot + CGFloat(across - 1) * gap
+        let b = ((vertical ? bounds.width : bounds.height) - row) / 2 + CGFloat(side) * (dot + gap)
         return vertical ? CGRect(x: b, y: a, width: dot, height: dot) : CGRect(x: a, y: b, width: dot, height: dot)
     }
 
@@ -163,8 +178,9 @@ final class Swatches: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.white.withAlphaComponent(0.15).setFill()
         let line = lead / 2 - 0.5
-        (vertical ? CGRect(x: 6, y: line, width: bounds.width - 12, height: 1)
-                  : CGRect(x: line, y: 6, width: 1, height: bounds.height - 12)).fill()
+        let inset: CGFloat = paired ? 4 : 6
+        (vertical ? CGRect(x: inset, y: line, width: bounds.width - 2 * inset, height: 1)
+                  : CGRect(x: line, y: inset, width: 1, height: bounds.height - 2 * inset)).fill()
         let on = current?()
         for (k, w) in Swatch.all.enumerated() {
             let r = rect(k)
@@ -188,10 +204,10 @@ final class Swatches: NSView {
 final class Grip: NSView {
     var onMoved: (() -> Void)?
 
-    init(vertical: Bool, large: Bool) {
+    init(vertical: Bool, large: Bool, snug: Bool = false) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let across: CGFloat = large ? 34 : 28, along: CGFloat = large ? 16 : 10
+        let across: CGFloat = large ? 34 : 28, along: CGFloat = snug ? (large ? 10 : 8) : (large ? 16 : 10)
         widthAnchor.constraint(equalToConstant: vertical ? across : along).isActive = true
         heightAnchor.constraint(equalToConstant: vertical ? along : across).isActive = true
         toolTip = "Drag to move"
@@ -234,6 +250,11 @@ final class Palette: NSPanel {
     let key: String
     var makeTiles: ((_ large: Bool) -> [NSView])?
     var onSettingsChanged: (() -> Void)?
+    /// The tiles go two to a row (two to a column when horizontal), set closer: the tools palette.
+    var paired = false
+    /// The room around and between the tiles.
+    var edge: CGFloat { paired ? (large ? 4 : 2) : (large ? 6 : 3) }
+    var spacing: CGFloat { paired ? (large ? 2 : 1) : (large ? 3 : 1) }
 
     var vertical: Bool {
         get { UserDefaults.standard.object(forKey: "\(key).vertical") as? Bool ?? (key == "tools") }
@@ -282,19 +303,42 @@ final class Palette: NSPanel {
         effect.layer?.cornerRadius = large ? 12 : 9
         let stack = NSStackView()
         stack.orientation = vertical ? .vertical : .horizontal
-        let edge: CGFloat = large ? 6 : 3
-        stack.spacing = large ? 3 : 1
+        stack.spacing = spacing
         stack.edgeInsets = NSEdgeInsets(top: edge, left: edge, bottom: edge, right: edge)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        let grip = Grip(vertical: vertical, large: large)
+        let grip = Grip(vertical: vertical, large: large, snug: paired)
         grip.onMoved = { [weak self] in
             guard let self else { return }
             self.placedTopLeft = CGPoint(x: self.frame.minX, y: self.frame.maxY)
         }
         stack.addArrangedSubview(grip)
-        for v in makeTiles?(large) ?? [] { stack.addArrangedSubview(v) }
-        let more = Tile(symbol: "ellipsis.circle", label: "Settings", tint: NSColor.white.withAlphaComponent(0.7), large: false)
+        let views = makeTiles?(large) ?? []
+        if paired {
+            // The tiles two by two, in order; then the rest (the colors) as before.
+            let tiles = Array(views.prefix { $0 is Tile })
+            for i in stride(from: 0, to: tiles.count, by: 2) {
+                let row = NSStackView()
+                row.orientation = vertical ? .horizontal : .vertical
+                row.spacing = spacing
+                row.addArrangedSubview(tiles[i])
+                if i + 1 < tiles.count {
+                    row.addArrangedSubview(tiles[i + 1])
+                } else {
+                    let empty = NSView()                // keeps a last odd tile in the first column
+                    empty.translatesAutoresizingMaskIntoConstraints = false
+                    row.addArrangedSubview(empty)
+                    empty.widthAnchor.constraint(equalTo: tiles[i].widthAnchor).isActive = true
+                    empty.heightAnchor.constraint(equalTo: tiles[i].heightAnchor).isActive = true
+                }
+                stack.addArrangedSubview(row)
+            }
+            views.dropFirst(tiles.count).forEach { stack.addArrangedSubview($0) }
+        } else {
+            views.forEach { stack.addArrangedSubview($0) }
+        }
+        let more = Tile(symbol: "ellipsis.circle", label: "Settings", tint: NSColor.white.withAlphaComponent(0.7), large: false,
+                        snug: paired)
         more.onClick = { [weak self, weak more] in
             guard let self, let more else { return }
             self.settingsMenu().popUp(positioning: nil, at: CGPoint(x: 0, y: more.bounds.height + 4), in: more)

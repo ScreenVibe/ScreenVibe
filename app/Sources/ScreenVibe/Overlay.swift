@@ -88,6 +88,7 @@ final class OverlayController {
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             p.onSettingsChanged = { [weak self] in self?.placePalettes() }
         }
+        toolsPalette.paired = true
         toolsPalette.makeTiles = { [weak self] large in self?.toolTiles(large: large) ?? [] }
         actionsPalette.makeTiles = { [weak self] large in self?.actionTiles(large: large) ?? [] }
         toolsObserver = NotificationCenter.default.addObserver(forName: ToolStore.didChange, object: nil, queue: .main) {
@@ -222,6 +223,21 @@ final class OverlayController {
                         }
                     }
                 }
+            case "t" where bits.count == 2:   // click the toolbox tile whose name starts with bits[1]
+                func tiles(_ v: NSView) -> [Tile] { (v as? Tile).map { [$0] } ?? v.subviews.flatMap(tiles) }
+                if let root = toolsPalette.contentView,
+                   let tile = tiles(root).first(where: { $0.toolTip?.hasPrefix(bits[1]) == true }) {
+                    let p = tile.convert(CGPoint(x: tile.bounds.midX, y: tile.bounds.midY), to: nil)
+                    for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let e = NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: 0,
+                                                      windowNumber: toolsPalette.windowNumber, context: nil, eventNumber: 0,
+                                                      clickCount: 1, pressure: 1) {
+                            toolsPalette.sendEvent(e)
+                        }
+                    }
+                    print("tile \(bits[1]): tool \(canvas.tool?.name ?? (canvas.cropping ? "Crop" : "Select")),"
+                          + " pop-out \(flyout.map { "\($0.frame.integral) beside toolbox \(toolsPalette.frame.integral)" } ?? "none")")
+                }
             case "nv":   // the first mark whose note button shows
                 let vis = canvas.visibleRect
                 if let i = canvas.marks.indices.first(where: { vis.insetBy(dx: 20, dy: 20).contains(MarkDrawing.badgePoint(canvas.marks[$0])) }) {
@@ -270,7 +286,7 @@ final class OverlayController {
 
     private func toolTile(_ t: ToolDef, large: Bool) -> Tile {
         let tile = Tile(symbol: t.symbol, label: t.name, tint: Self.tint(t.isDraw ? canvas.nextColor ?? t.color : t.color),
-                        large: large)
+                        large: large, snug: toolsPalette.paired)
         toolTileList.append((t, tile))
         tile.toolTip = t.shortcut.isEmpty ? t.name : "\(t.name) (\(t.shortcut.uppercased()))"
         tile.isOn = canvas.tool?.id == t.id
@@ -292,8 +308,8 @@ final class OverlayController {
         }
         let stack = NSStackView(views: tiles)
         stack.orientation = toolsPalette.vertical ? .horizontal : .vertical
-        stack.spacing = large ? 3 : 1
-        let edge: CGFloat = large ? 6 : 4
+        stack.spacing = toolsPalette.spacing
+        let edge = toolsPalette.edge
         stack.edgeInsets = NSEdgeInsets(top: edge, left: edge, bottom: edge, right: edge)
         stack.translatesAutoresizingMaskIntoConstraints = false
         let bg = NSView()
@@ -350,12 +366,13 @@ final class OverlayController {
     private func toolTiles(large: Bool) -> [NSView] {
         var tiles: [NSView] = []
         toolTileList = []
-        let select = Tile(symbol: "cursorarrow", label: "Select", large: large)
+        let snug = toolsPalette.paired
+        let select = Tile(symbol: "cursorarrow", label: "Select", large: large, snug: snug)
         select.toolTip = "Select (V)"
         select.isOn = canvas.tool == nil && !canvas.cropping
         select.onClick = { [weak self] in self?.canvas.setTool(nil) }
         tiles.append(select)
-        let crop = Tile(symbol: "crop", label: "Crop", large: large)
+        let crop = Tile(symbol: "crop", label: "Crop", large: large, snug: snug)
         crop.toolTip = "Crop (K). Space + drag moves the box with any tool."
         crop.isOn = canvas.cropping
         crop.onClick = { [weak self] in self?.canvas.setCrop() }
@@ -390,10 +407,10 @@ final class OverlayController {
             tiles.append(toolTile(t, large: large))
         }
         let edit = Tile(symbol: "slider.horizontal.3", label: "Edit tools", tint: NSColor.white.withAlphaComponent(0.7),
-                        large: large)
+                        large: large, snug: snug)
         edit.onClick = { ToolEditorWindow.show() }
         tiles.append(edit)
-        let colors = Swatches(large: large, vertical: toolsPalette.vertical)
+        let colors = Swatches(large: large, vertical: toolsPalette.vertical, paired: snug, spacing: toolsPalette.spacing)
         colors.current = { [weak self] in self?.canvas.currentPaint }
         colors.onPick = { [weak self] in self?.canvas.pick($0) }
         swatches = colors

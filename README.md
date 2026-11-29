@@ -76,7 +76,7 @@ A markup points Claude at pictures in `~/.screenvibe`, outside your project, so 
 
 **Magnifier:** press ⌘⇧7 (or choose Magnifier in the menu), then drag over an area. A box beside it shows that area magnified and live; the area keeps a dashed frame and still works as usual. Drag the frame's edge to move the area, or a dot on it to resize the area; the box follows, at the same zoom. Or press ⌘⇧7 and just click: a box opens where the mouse is and shows what's under it. Drag the box to move it; drag its bottom-right corner to resize it. The bar under it has + and − (1.5× to 8×; the mouse wheel in the box zooms too) and Speak, which reads the words in the box aloud and highlights each one as it's spoken. **Text** finds the whole block of text the box sits on, even the parts outside it, and opens it on the right quarter of the screen, where you can make the words bigger or smaller, have them read aloud (from the selection, if there is one), and copy them. Esc, or ⌘⇧7 again, closes it.
 
-Each palette has a ⋯ menu for Orientation (Vertical or Horizontal) and Size (Expanded, with names, or Condensed, symbols only). Drag a palette by its dotted corner. Right-click the menu bar icon for **Edit tools…** to change the tools or make new ones.
+The tools sit two to a row (two to a column when Horizontal), with the colors four to a row under them. Each palette has a ⋯ menu for Orientation (Vertical or Horizontal) and Size (Expanded, with names, or Condensed, symbols only). Drag a palette by its dotted corner. Right-click the menu bar icon for **Edit tools…** to change the tools or make new ones.
 
 ## Permissions
 
