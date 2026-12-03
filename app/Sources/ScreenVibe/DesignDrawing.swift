@@ -262,7 +262,7 @@ enum DesignDrawing {
             }
             NSGraphicsContext.restoreGraphicsState()
         case .picture:
-            if let name = it.image, let folder, let img = NSImage(contentsOf: folder.appendingPathComponent(name)) {
+            if let name = it.image, let folder, let img = pastedPicture(folder.appendingPathComponent(name)) {
                 img.draw(in: f, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             } else {
                 rounded(f, 4, fill: t.control, stroke: t.border)
@@ -281,6 +281,15 @@ enum DesignDrawing {
             let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(hex: "#3A3300")!]
             (title as NSString).draw(with: f.insetBy(dx: 8, dy: 7), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: a)
         }
+    }
+
+    /// Pasted pictures, read once: each has its own file name, so it never changes.
+    private static var pictures: [String: NSImage] = [:]
+    private static func pastedPicture(_ url: URL) -> NSImage? {
+        if let img = pictures[url.path] { return img }
+        guard let img = NSImage(contentsOf: url) else { return nil }
+        pictures[url.path] = img
+        return img
     }
 
     private static func check(in sq: CGRect) {

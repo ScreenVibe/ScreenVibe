@@ -29,6 +29,8 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
     /// Freeform text being typed: where it was clicked, and the window it goes in (none: a new window there).
     private var freeform: (field: NSTextField, at: CGPoint, window: String?)?
     private var pendingPick: (id: String, row: Int, at: CGPoint)?
+    /// An Option-drag is moving copies.
+    private var copying = false
     private static let pasteType = NSPasteboard.PasteboardType("com.screenvibe.design-items")
 
     private enum Drag {
@@ -290,8 +292,14 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         case .none: return
         case .creating(let k, let s, _):
             drag = .creating(k, s, p)
-        case .moving(let start, let frames, let undone):
-            if !undone { pushUndo(); drag = .moving(start: start, frames: frames, undone: true) }
+        case .moving(let start, var frames, let undone):
+            if !undone {
+                pushUndo()
+                // Option-drag moves a copy and leaves what was picked where it was.
+                if event.modifierFlags.contains(.option) { frames = copyForDrag(frames); copying = true }
+                drag = .moving(start: start, frames: frames, undone: true)
+            }
+            if copying { NSCursor.dragCopy.set() }
             var dx = p.x - start.x, dy = p.y - start.y
             if !event.modifierFlags.contains(.command) {
                 let roots = selection.compactMap { frames[$0] }
@@ -342,6 +350,11 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         let current = drag
         drag = .none
         guides = []
+        if copying {
+            copying = false
+            window?.invalidateCursorRects(for: self)
+            NSCursor.arrow.set()
+        }
         defer { pendingPick = nil; needsDisplay = true }
         switch current {
         case .none: break
@@ -398,6 +411,26 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         case .slider:
             changed()
         }
+    }
+
+    /// Copies what is about to move (with what sits in it and the arrows between them) and picks the copies; returns
+    /// where the copies start, by id.
+    private func copyForDrag(_ frames: [String: CGRect]) -> [String: CGRect] {
+        var map: [String: String] = [:]
+        for id in frames.keys { map[id] = UUID().uuidString }
+        let copies = design.items.filter { map[$0.id] != nil }.map { it -> DesignItem in
+            var n = it
+            n.id = map[it.id]!
+            n.parent = it.parent.flatMap { map[$0] } ?? it.parent
+            return n
+        }
+        design.items += copies
+        design.links += design.links.filter { map[$0.from] != nil && map[$0.to] != nil }
+            .map { DesignLink(from: map[$0.from]!, to: map[$0.to]!, text: $0.text) }
+        selection = Set(selection.compactMap { map[$0] })
+        var out: [String: CGRect] = [:]
+        for (id, f) in frames { if let n = map[id] { out[n] = f } }
+        return out
     }
 
     // MARK: guides
@@ -567,6 +600,16 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         super.keyDown(with: event)
     }
 
+    // MARK: the Edit menu (its keys reach here before keyDown)
+
+    @objc func undo(_ sender: Any?) { undo() }
+    @objc func cut(_ sender: Any?) { copySelection(); deleteSelection() }
+    @objc func copy(_ sender: Any?) { copySelection() }
+    @objc func paste(_ sender: Any?) { paste() }
+    @objc func duplicate(_ sender: Any?) { copySelection(); paste() }
+    @objc func delete(_ sender: Any?) { deleteSelection() }
+    @objc(selectAll:) func selectEverything(_ sender: Any?) { selection = Set(design.items.map(\.id)); needsDisplay = true }
+
     private func deleteSelection() {
         if let id = selectedLink {
             pushUndo()
@@ -734,6 +777,9 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         needsDisplay = true
     }
 
+    /// Test only: words are being typed on the page.
+    var isTyping: Bool { editor != nil }
+
     func commitEdit() {
         finishFreeform()
         guard let e = editor else { return }
@@ -885,6 +931,15 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         design.items += placed.items
         selection = Set(placed.items.filter { $0.parent == parent }.map(\.id))
         changed()
+    }
+
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(undo(_:)): return !undoStack.isEmpty
+        case #selector(cut(_:)), #selector(copy(_:)), #selector(duplicate(_:)): return !selection.isEmpty
+        case #selector(delete(_:)): return !selection.isEmpty || selectedLink != nil
+        default: return true
+        }
     }
 
     private func choosePicture(_ id: String) {

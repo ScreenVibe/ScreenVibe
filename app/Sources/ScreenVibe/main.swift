@@ -205,6 +205,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// A click on ScreenVibe's Dock icon (there while the designer is open) brings the designer back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if DesignerWindow.isOpen { DesignerWindow.show() }
+        return false
+    }
+
     /// ⌘⇧6 starts a markup from anywhere; ⌘⌥⇧6 marks up the clipboard's picture; ⌘⇧7 opens or closes the magnifier;
     /// ⌘⌥6 opens the UI designer.
     private func registerHotKey() {

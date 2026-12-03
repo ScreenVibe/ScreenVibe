@@ -8,10 +8,17 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
     static func show() {
         let w = shared ?? DesignerWindow()
         shared = w
+        DesignerApp.opened()
         NSApp.activate(ignoringOtherApps: true)
+        if w.isMiniaturized { w.deminiaturize(nil) }
         w.makeKeyAndOrderFront(nil)
         w.refreshLists()
     }
+
+    /// Whether the designer is open (maybe in the Dock), for a click on ScreenVibe's Dock icon.
+    static var isOpen: Bool { shared.map { $0.isVisible || $0.isMiniaturized } ?? false }
+
+    static func closeIfOpen() { if isOpen { shared?.close() } }
 
     let canvas = DesignCanvas(frame: CGRect(x: 0, y: 0, width: 4000, height: 3000))
     private let scroll = NSScrollView()
@@ -20,6 +27,9 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
     private let sizes = NSSegmentedControl(labels: ["S", "M", "L"], trackingMode: .selectOne, target: nil, action: nil)
     private let palette = DesignPalette()
     private let list = NSStackView()
+    private let designRows = NSStackView()
+    private let markupRows = NSStackView()
+    private var markupsShown: [String] = []
     private var folder: URL?
     private var saveTimer: Timer?
     private var sendWindow: SendWindow?
@@ -71,6 +81,20 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
         w.open(d, folder: dir)
         w.saveNow()
         let env = ProcessInfo.processInfo.environment
+        if env["SCREENVIBE_DESIGN_TIME"] != nil {
+            // Test only: how long a save, the lists and drawing the page take, in milliseconds.
+            func time(_ name: String, _ f: () -> Void) {
+                let t = CFAbsoluteTimeGetCurrent()
+                f()
+                print(name, Int((CFAbsoluteTimeGetCurrent() - t) * 1000), "ms")
+            }
+            time("save") { w.saveNow(); w.contentView?.layoutSubtreeIfNeeded(); w.contentView?.display() }
+            time("lists") { w.refreshLists(); w.contentView?.layoutSubtreeIfNeeded(); w.contentView?.display() }
+            time("page") {
+                let r = w.canvas.visibleRect
+                if let rep = w.canvas.bitmapImageRepForCachingDisplay(in: r) { w.canvas.cacheDisplay(in: r, to: rep) }
+            }
+        }
         if env["SCREENVIBE_DESIGN_TEXT"] != nil, let pic = DesignDrawing.picture(d, folder: dir) {
             print(DesignText.describe(d, picture: URL(fileURLWithPath: "/tmp/design.png"), origin: pic.origin, note: ""))
         }
@@ -80,7 +104,7 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
                 // Test only: press at the first point and drag to the second, without letting go.
                 let v = s.split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
                 func ev(_ t: NSEvent.EventType, _ p: CGPoint) -> NSEvent {
-                    NSEvent.mouseEvent(with: t, location: c.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+                    NSEvent.mouseEvent(with: t, location: c.convert(p, to: nil), modifierFlags: env["SCREENVIBE_DESIGN_OPTION"] != nil ? [.option] : [], timestamp: 0,
                                        windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
                 }
                 if let t = env["SCREENVIBE_DESIGN_FREEFORM"] {
@@ -97,7 +121,13 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
                     if env["SCREENVIBE_DESIGN_UP"] != nil { c.mouseUp(with: ev(.leftMouseUp, CGPoint(x: v[2], y: v[3]))) }
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            // After a drag that lets go, wait past the save that follows a change.
+            DispatchQueue.main.asyncAfter(deadline: .now() + (env["SCREENVIBE_DESIGN_UP"] != nil ? 1.2 : 0.4)) {
+                if env["SCREENVIBE_DESIGN_UP"] != nil { print("typing still open after the save:", c.isTyping) }
+                if env["SCREENVIBE_DESIGN_TIME"] != nil {
+                    print("app:", NSApp.activationPolicy() == .regular ? "regular" : "menu bar only",
+                          "menus:", NSApp.mainMenu?.items.map(\.title).joined(separator: ", ") ?? "none")
+                }
                 if let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                     v.cacheDisplay(in: v.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dump))
@@ -167,6 +197,12 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
         list.alignment = .leading
         list.spacing = 2
         list.edgeInsets = NSEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+        for rows in [designRows, markupRows] {
+            rows.orientation = .vertical
+            rows.alignment = .leading
+            rows.spacing = 2
+            list.addArrangedSubview(rows)
+        }
         let flip = FlippedStack()
         flip.addSubview(list)
         list.translatesAutoresizingMaskIntoConstraints = false
@@ -214,12 +250,19 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
 
     override func becomeKey() {
         super.becomeKey()
+        DesignerApp.inFront(true)
         refreshLists()
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        DesignerApp.inFront(false)
     }
 
     override func close() {
         saveNow()
         super.close()
+        DesignerApp.closed()
     }
 
     // MARK: open and save
@@ -249,19 +292,21 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
     private func changed() {
         savedLabel.stringValue = "Saving…"
         saveTimer?.invalidate()
-        saveTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in self?.saveNow() }
+        saveTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in self?.saveNow(whileWorking: true) }
     }
 
-    private func saveNow() {
+    /// Writes the design and its small picture. The save that follows each change (`whileWorking`) leaves words being
+    /// typed open and redraws only the designs list; the others (close, Copy, Send, another design) finish the words first.
+    private func saveNow(whileWorking: Bool = false) {
         saveTimer?.invalidate()
         saveTimer = nil
-        canvas.commitEdit()
+        if !whileWorking { canvas.commitEdit() }
         guard folder != nil || !canvas.design.items.isEmpty, let dir = ensureFolder() else { return }
         canvas.design.modified = Date()
         let preview = DesignDrawing.picture(canvas.design, folder: dir, scale: 0.5, grid: true)?.image
         DesignStore.save(canvas.design, to: dir, preview: preview)
         savedLabel.stringValue = "Saved"
-        refreshLists()
+        refreshDesigns()
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
@@ -290,16 +335,21 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
     // MARK: the lists
 
     func refreshLists() {
-        list.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        refreshDesigns()
+        refreshMarkups()
+    }
+
+    private func refreshDesigns() {
+        designRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let head = NSStackView(views: [Self.heading("UI designs"), NSView(), LinkButton(title: "+ New") { [weak self] in
             self?.saveNow()
             self?.open(Design(title: "Untitled design"), folder: nil)
         }])
         head.translatesAutoresizingMaskIntoConstraints = false
-        list.addArrangedSubview(head)
+        designRows.addArrangedSubview(head)
         head.widthAnchor.constraint(equalToConstant: 230).isActive = true
         let designs = DesignStore.list()
-        if designs.isEmpty && folder == nil { list.addArrangedSubview(Self.hint("Your designs show here once they have something on them.")) }
+        if designs.isEmpty && folder == nil { designRows.addArrangedSubview(Self.hint("Your designs show here once they have something on them.")) }
         for e in designs {
             let r = ListRow(title: e.title, detail: Self.when(e.date), picture: e.preview, current: e.url.standardizedFileURL == folder?.standardizedFileURL)
             r.onClick = { [weak self] in
@@ -309,21 +359,28 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
             }
             r.menuItems = [("Show in Finder", { NSWorkspace.shared.activateFileViewerSelecting([e.url]) }),
                            ("Move to Trash", { [weak self] in self?.trash(e.url) })]
-            list.addArrangedSubview(r)
+            designRows.addArrangedSubview(r)
         }
-        let mh = Self.heading("Markups (⌘⇧6)")
-        list.addArrangedSubview(Self.gap(14))
-        list.addArrangedSubview(mh)
-        let markups = MarkupFile.list()
-        if markups.isEmpty { list.addArrangedSubview(Self.hint("Markups you send or copy show here. Click one to open it again.")) }
-        for e in markups.prefix(60) {
+    }
+
+    /// The markups, made again only when one was added, changed or removed.
+    private func refreshMarkups() {
+        let markups = Array(MarkupFile.list().prefix(60))
+        let seen = markups.map { "\($0.url.path) \($0.date.timeIntervalSince1970) \($0.title)" }
+        guard seen != markupsShown || markupRows.arrangedSubviews.isEmpty else { return }
+        markupsShown = seen
+        markupRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        markupRows.addArrangedSubview(Self.gap(14))
+        markupRows.addArrangedSubview(Self.heading("Markups (⌘⇧6)"))
+        if markups.isEmpty { markupRows.addArrangedSubview(Self.hint("Markups you send or copy show here. Click one to open it again.")) }
+        for e in markups {
             let r = ListRow(title: e.title, detail: Self.when(e.date) + " · " + e.how, picture: e.picture, current: false)
             r.onClick = { (NSApp.delegate as? AppDelegate)?.openSaved(e.url) }
             r.menuItems = [("Show in Finder", { NSWorkspace.shared.activateFileViewerSelecting([e.url]) }),
                            ("Move to Trash", { [weak self] in
                                try? FileManager.default.trashItem(at: e.url, resultingItemURL: nil)
-                               self?.refreshLists() })]
-            list.addArrangedSubview(r)
+                               self?.refreshMarkups() })]
+            markupRows.addArrangedSubview(r)
         }
     }
 
@@ -412,6 +469,71 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
         try? prompt.write(to: dir.appendingPathComponent("prompt.txt"), atomically: true, encoding: .utf8)
         let img = NSImage(cgImage: pic.image, size: CGSize(width: CGFloat(pic.image.width) / 2, height: CGFloat(pic.image.height) / 2))
         return MarkupOutput(folder: dir, marked: img, prompt: prompt)
+    }
+}
+
+/// While the designer is open, ScreenVibe is an ordinary app: in the Dock and in ⌘Tab, with a menu bar. The Edit and
+/// Window keys work only while the designer is in front, so a markup opened over it keeps its own keys. ⌘Q closes the
+/// designer; ScreenVibe stays in the menu bar.
+enum DesignerApp {
+    static func opened() {
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+    }
+
+    static func closed() {
+        NSApp.mainMenu = plain
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    static func inFront(_ front: Bool) { NSApp.mainMenu = front ? full : plain }
+
+    private static let full = menu(keys: true)
+    private static let plain = menu(keys: false)
+
+    private static func menu(keys: Bool) -> NSMenu {
+        let bar = NSMenu()
+        func item(_ title: String, _ action: Selector, _ key: String = "", _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: keys ? key : "")
+            i.keyEquivalentModifierMask = mods
+            return i
+        }
+        func add(_ title: String, _ items: [NSMenuItem]) {
+            let m = NSMenu(title: title)
+            items.forEach(m.addItem)
+            let top = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            top.submenu = m
+            bar.addItem(top)
+        }
+        add("ScreenVibe", [
+            item("About ScreenVibe", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            .separator(),
+            item("Hide ScreenVibe", #selector(NSApplication.hide(_:)), "h"),
+            item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
+            item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
+            .separator(),
+            {
+                let quit = ClosureMenuItem(title: "Quit UI Design") { DesignerWindow.closeIfOpen() }
+                if keys { quit.keyEquivalent = "q" }
+                return quit
+            }(),
+        ])
+        guard keys else { return bar }
+        add("Edit", [
+            item("Undo", Selector(("undo:")), "z"),
+            item("Redo", Selector(("redo:")), "z", [.command, .shift]),
+            .separator(),
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Duplicate", #selector(DesignCanvas.duplicate(_:)), "d"),
+            item("Delete", #selector(NSText.delete(_:))),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+        ])
+        add("Window", [
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+            item("Close", #selector(NSWindow.performClose(_:)), "w"),
+        ])
+        return bar
     }
 }
 
@@ -604,6 +726,31 @@ private final class TypeRow: NSView {
     }
 }
 
+/// The lists' small pictures, made in the background from the saved full-size ones and kept until the file changes.
+private enum Thumbs {
+    private static var made: [String: (date: Date, image: NSImage)] = [:]
+    private static let queue = DispatchQueue(label: "screenvibe.thumbs", qos: .userInitiated)
+
+    /// The small picture if it is ready (or the one before, while the file changed); `ready` gets the new one.
+    static func image(_ url: URL, ready: @escaping (NSImage) -> Void) -> NSImage? {
+        let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        let had = made[url.path]
+        if let had, had.date == date { return had.image }
+        queue.async {
+            let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 168,
+                        kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { return }
+            let img = NSImage(cgImage: cg, size: CGSize(width: CGFloat(cg.width) / 2, height: CGFloat(cg.height) / 2))
+            DispatchQueue.main.async {
+                made[url.path] = (date, img)
+                ready(img)
+            }
+        }
+        return had?.image
+    }
+}
+
 /// One saved design or markup in the list on the right.
 private final class ListRow: NSView {
     var onClick: (() -> Void)?
@@ -615,7 +762,7 @@ private final class ListRow: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         let thumb = NSImageView()
-        thumb.image = NSImage(contentsOf: picture)
+        thumb.image = Thumbs.image(picture) { [weak thumb] in thumb?.image = $0 }
         thumb.imageScaling = .scaleProportionallyUpOrDown
         thumb.wantsLayer = true
         thumb.layer?.cornerRadius = 5
