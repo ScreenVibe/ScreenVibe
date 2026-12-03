@@ -103,8 +103,11 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
             if let s = env["SCREENVIBE_DESIGN_DRAG"] {
                 // Test only: press at the first point and drag to the second, without letting go.
                 let v = s.split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
+                var flags: NSEvent.ModifierFlags = []
+                if env["SCREENVIBE_DESIGN_OPTION"] != nil { flags.insert(.option) }
+                if env["SCREENVIBE_DESIGN_SHIFT"] != nil { flags.insert(.shift) }
                 func ev(_ t: NSEvent.EventType, _ p: CGPoint) -> NSEvent {
-                    NSEvent.mouseEvent(with: t, location: c.convert(p, to: nil), modifierFlags: env["SCREENVIBE_DESIGN_OPTION"] != nil ? [.option] : [], timestamp: 0,
+                    NSEvent.mouseEvent(with: t, location: c.convert(p, to: nil), modifierFlags: flags, timestamp: 0,
                                        windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
                 }
                 if let t = env["SCREENVIBE_DESIGN_FREEFORM"] {
@@ -112,6 +115,16 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
                     let v = parts.count > 1 ? parts[1].split(separator: ",").compactMap { Double($0) } : [900, 120]
                     c.typeFreeform(parts[0].replacingOccurrences(of: "\\n", with: "\n"), at: CGPoint(x: v[0], y: v[1]))
                     for it in c.design.items.suffix(20) { print(it.kind.rawValue, it.label, it.title, it.choices, it.on, it.pick, Int(it.frame.minX), Int(it.frame.minY), Int(it.frame.width), Int(it.frame.height)) }
+                }
+                if let t = env["SCREENVIBE_DESIGN_PASTE"] {
+                    // Test only: pastes these words at the drag's first point, without the clipboard.
+                    c.pasteText(t.replacingOccurrences(of: "\\n", with: "\n"), at: CGPoint(x: v[0], y: v[1]))
+                }
+                if let k = env["SCREENVIBE_DESIGN_CLICK"]?.split(separator: ",").compactMap({ Double($0) }), k.count == 2 {
+                    // Test only: a click first (to pick what the drag then sizes).
+                    let at = CGPoint(x: k[0], y: k[1])
+                    c.mouseDown(with: ev(.leftMouseDown, at))
+                    c.mouseUp(with: ev(.leftMouseUp, at))
                 }
                 if let t = env["SCREENVIBE_DESIGN_TOOL"], let k = ItemKind(rawValue: t) { c.tool = .item(k) }
                 if v.count >= 4 {
@@ -133,7 +146,7 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dump))
                 }
                 if env["SCREENVIBE_DESIGN_UP"] != nil, let s = env["SCREENVIBE_DESIGN_DRAG"], !s.isEmpty {
-                    for it in w.canvas.design.items { print(it.kind.rawValue, it.title, it.parent.flatMap { p in w.canvas.design.items.first { $0.id == p }?.title } ?? "-", Int(it.frame.minX), Int(it.frame.minY)) }
+                    for it in w.canvas.design.items { print(it.kind.rawValue, it.title, it.parent.flatMap { p in w.canvas.design.items.first { $0.id == p }?.title } ?? "-", Int(it.frame.minX), Int(it.frame.minY), Int(it.frame.width.rounded()), Int(it.frame.height.rounded())) }
                 }
                 exit(0)
             }

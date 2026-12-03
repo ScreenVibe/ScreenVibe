@@ -317,12 +317,24 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
             guard let i = index(id) else { return }
             let fixed = [CGPoint(x: start.maxX, y: start.maxY), CGPoint(x: start.minX, y: start.maxY),
                          CGPoint(x: start.maxX, y: start.minY), CGPoint(x: start.minX, y: start.minY)][corner]
-            var q = p
-            let s = snapPoint(q, excluding: descendants(of: [id]), parent: design.items[i].parent)
-            q.x += s.dx; q.y += s.dy
-            guides = s.lines
-            var r = CGRect(p1: fixed, p2: q)
             let it = design.items[i]
+            var q = p
+            // Shift keeps the shape (not for one-line controls, whose height is fixed); it does without the guides.
+            let keepShape = event.modifierFlags.contains(.shift) && !it.kind.isOneLine && start.width > 0 && start.height > 0
+            if keepShape {
+                guides = []
+            } else {
+                let s = snapPoint(q, excluding: descendants(of: [id]), parent: it.parent)
+                q.x += s.dx; q.y += s.dy
+                guides = s.lines
+            }
+            var r = CGRect(p1: fixed, p2: q)
+            if keepShape {
+                let ratio = start.width / start.height
+                var w = abs(q.x - fixed.x), h = abs(q.y - fixed.y)
+                if w / ratio > h { h = w / ratio } else { w = h * ratio }
+                r = CGRect(x: q.x < fixed.x ? fixed.x - w : fixed.x, y: q.y < fixed.y ? fixed.y - h : fixed.y, width: w, height: h)
+            }
             if it.kind.isOneLine { r = CGRect(x: r.minX, y: start.minY, width: r.width, height: start.height) }
             r.size.width = max(r.width, it.kind.isOneLine ? 24 : 40)
             r.size.height = max(r.height, it.kind.isOneLine ? r.height : 30)
@@ -663,20 +675,49 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
             if let d = try? JSONEncoder().encode(next) { pb.clearContents(); pb.setData(d, forType: Self.pasteType) }
             return
         }
+        let mouse = window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? CGPoint(x: 200, y: 200)
+        let at = visibleRect.contains(mouse) ? mouse : CGPoint(x: visibleRect.midX, y: visibleRect.midY)
+        if !NSImage.canInit(with: pb), let text = pb.string(forType: .string),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pasteText(text, at: at)
+            return
+        }
         guard let img = NSImage(pasteboard: pb), let dir = folder ?? needFolder?(),
               let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let name = "picture-\(UUID().uuidString.prefix(8)).png"
         try? Output.png(cg)?.write(to: dir.appendingPathComponent(name))
         folder = dir
         let px = img.representations.first.map { CGSize(width: CGFloat($0.pixelsWide) / 2, height: CGFloat($0.pixelsHigh) / 2) } ?? img.size
-        let mouse = window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? CGPoint(x: 200, y: 200)
-        let at = visibleRect.contains(mouse) ? mouse : CGPoint(x: visibleRect.midX, y: visibleRect.midY)
         var it = DesignItem(kind: .picture, frame: CGRect(x: at.x - px.width / 2, y: at.y - px.height / 2, width: px.width, height: px.height))
         it.image = name
         pushUndo()
         it.parent = container(for: it.frame, excluding: [it.id], kind: .picture)
         design.items.append(it)
         selection = [it.id]
+        changed()
+    }
+
+    /// Pasted words: plain lines become labels where the mouse is (in the window or box there); lines with controls in
+    /// Freeform's way of writing them (`[OK]`, `[x] Shadow`…) become those controls, as if typed with Freeform there.
+    func pasteText(_ text: String, at p: CGPoint) {
+        let lines = Freeform.parse(text, size: newSize)
+        let controls = lines.contains { l in
+            switch l.kind {
+            case .row(let items): return items.contains { $0.kind != .label }
+            case .boxStart: return true
+            default: return false
+            }
+        }
+        if controls { typeFreeform(text, at: p); return }
+        commitEdit()
+        let probe = CGRect(x: p.x, y: p.y, width: 1, height: 1)
+        let parent = container(for: probe, excluding: [], kind: .label)
+        let right = item(parent).map { $0.frame.maxX - 16 } ?? p.x + 600
+        let placed = Freeform.layout(lines, in: CGRect(x: p.x, y: p.y, width: max(120, right - p.x), height: 0), parent: parent, size: newSize)
+        guard !placed.items.isEmpty else { return }
+        pushUndo()
+        design.items += placed.items
+        selection = Set(placed.items.map(\.id))
         changed()
     }
 
@@ -865,7 +906,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         needsDisplay = true
     }
 
-    /// Test only: types `text` at `p` and finishes it.
+    /// Types `text` with Freeform at `p` and finishes it (pasted words with controls in them, and tests).
     func typeFreeform(_ text: String, at p: CGPoint) {
         startFreeform(at: p)
         freeform?.field.stringValue = text
