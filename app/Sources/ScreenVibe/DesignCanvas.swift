@@ -31,6 +31,12 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
     private var pendingPick: (id: String, row: Int, at: CGPoint)?
     /// An Option-drag is moving copies.
     private var copying = false
+    /// The item under the mouse (Select tool): its note button shows.
+    private var pointed: String?
+    /// The note box open for an item (its note) or a Note (its words).
+    private var noteBox: (prompt: TextPrompt, id: String, isNew: Bool)?
+    /// A Note pressed: a click without a drag opens it.
+    private var pressedNote: String?
     private static let pasteType = NSPasteboard.PasteboardType("com.screenvibe.design-items")
 
     private enum Drag {
@@ -49,7 +55,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
 
     override func updateTrackingAreas() {
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
 
     override func resetCursorRects() {
@@ -59,7 +65,12 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
     func load(_ d: Design, folder: URL?) {
         commitEdit()
         design = d
+        // Notes used to be yellow boxes with their words; now they are icons.
+        for i in design.items.indices where design.items[i].kind == .note {
+            design.items[i].frame.size = CGSize(width: DesignDrawing.noteIcon, height: DesignDrawing.noteIcon)
+        }
         self.folder = folder
+        pointed = nil
         selection = []
         selectedLink = nil
         undoStack = []
@@ -210,16 +221,121 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        let p = point(event)
+        if tool == .select {
+            // The item pointed at shows its note button; it stays while the mouse is on that button, just above the item.
+            var now = item(at: p)?.id
+            if let was = item(pointed), DesignDrawing.noteButtonPoint(was).distance(to: p) < 9 { now = was.id }
+            if now != pointed { pointed = now; needsDisplay = true }
+            if noteButton(at: p) != nil { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
+        } else if pointed != nil {
+            pointed = nil
+            needsDisplay = true
+        }
         guard tool == .arrow else { if hover != nil { hover = nil; needsDisplay = true }; return }
-        let h = item(at: point(event))?.id
+        let h = item(at: p)?.id
         if h != hover { hover = h; needsDisplay = true }
     }
+
+    override func mouseExited(with event: NSEvent) {
+        if pointed != nil { pointed = nil; needsDisplay = true }
+    }
+
+    // MARK: notes
+
+    /// Whether an item shows its note button: pointed at, the one selected, its note open, or holding a note.
+    private func showsNoteButton(_ it: DesignItem) -> Bool {
+        guard it.kind != .note else { return false }
+        return !(it.note ?? "").isEmpty || it.id == pointed || it.id == noteBox?.id || selection.count == 1 && selection.contains(it.id)
+    }
+
+    /// The item whose note button is at `p`, topmost first.
+    private func noteButton(at p: CGPoint) -> String? {
+        DesignDrawing.ordered(design.items).reversed()
+            .first { showsNoteButton($0) && DesignDrawing.noteButtonPoint($0).distance(to: p) < 8 }?.id
+    }
+
+    /// Opens the note box under an item (its note) or a Note (its words), as a markup's question box.
+    func openNote(_ id: String, isNew: Bool = false) {
+        commitEdit()
+        guard let it = item(id) else { return }
+        let isNote = it.kind == .note
+        let prompt = TextPrompt(question: isNote ? "Note" : "Note for \(DesignText.short(it))",
+                                text: isNote ? it.title : it.note ?? "", color: DesignDrawing.accent)
+        prompt.field.delegate = self
+        // Light like the page, in dark mode too (the box picks its colors when made, before it is on the page).
+        prompt.appearance = NSAppearance(named: .aqua)
+        prompt.layer?.backgroundColor = NSColor(hex: "#ECECEC")!.cgColor
+        addSubview(prompt)
+        noteBox = (prompt, id, isNew)
+        placeNoteBox()
+        window?.makeFirstResponder(prompt.field)
+        needsDisplay = true
+    }
+
+    /// The note box just under its item (above it when there is no room), kept in view.
+    private func placeNoteBox() {
+        guard let nb = noteBox, let it = item(nb.id) else { return }
+        let a = DesignDrawing.bounds(it), size = nb.prompt.frame.size, room = visibleRect
+        var o = CGPoint(x: a.minX, y: a.maxY + 8)
+        if o.y + size.height > room.maxY - 8 { o.y = a.minY - size.height - 8 }
+        o.x = min(max(room.minX + 8, o.x), room.maxX - size.width - 8)
+        nb.prompt.setFrameOrigin(o)
+    }
+
+    /// Keeps what was typed in the note box (`cancel`: leaves it as it was). A Note left empty goes.
+    private func finishNote(cancel: Bool = false) {
+        guard let nb = noteBox else { return }
+        noteBox = nil
+        let text = (nb.prompt.field.currentEditor()?.string ?? nb.prompt.field.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        nb.prompt.removeFromSuperview()
+        if window?.firstResponder == nil || window?.firstResponder is NSTextView { window?.makeFirstResponder(self) }
+        needsDisplay = true
+        guard let i = index(nb.id) else { return }
+        let isNote = design.items[i].kind == .note
+        if isNote && (text.isEmpty && !cancel || cancel && nb.isNew) {
+            // A Note with nothing in it is not kept (a new one goes as if never made).
+            if !nb.isNew { pushUndo() }
+            design.items.remove(at: i)
+            selection.remove(nb.id)
+            changed()
+            return
+        }
+        let was = isNote ? design.items[i].title : design.items[i].note ?? ""
+        guard !cancel, text != was else { return }
+        pushUndo()
+        if isNote { design.items[i].title = text } else { design.items[i].note = text.isEmpty ? nil : text }
+        changed()
+    }
+
+    /// Test only: the note box's words, typed but not yet kept.
+    func typeInNoteBox(_ text: String) { noteBox?.prompt.field.stringValue = text; noteBox?.prompt.fit(); placeNoteBox() }
+
+    /// Test only: keeps the note box's words, as Return does.
+    func keepNoteBox() { finishNote() }
+
+    /// Test only: a note box is open.
+    var isNoteOpen: Bool { noteBox != nil }
+
+    /// Test only: as if the mouse moved to `p`.
+    func pointAt(_ p: CGPoint) {
+        pointed = item(at: p)?.id
+        needsDisplay = true
+    }
+
+    /// Test only: where an item's note button is.
+    func noteButtonPoint(of p: CGPoint) -> CGPoint? { item(at: p).map(DesignDrawing.noteButtonPoint) }
 
     override func mouseDown(with event: NSEvent) {
         let p = point(event)
         commitEdit()
         window?.makeFirstResponder(self)
         if closeIconPicker() { return }
+        pressedNote = nil
+        if tool == .select, let id = noteButton(at: p) {
+            openNote(id)
+            return
+        }
         if tool == .select, let b = iconBadge, hypot(b.at.x - p.x, b.at.y - p.y) < 11 {
             openIconPicker()
             return
@@ -236,7 +352,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
             return
         case .select: break
         }
-        if selection.count == 1, let id = selection.first, let it = item(id),
+        if selection.count == 1, let id = selection.first, let it = item(id), it.kind != .note,
            let k = handles(it.frame).firstIndex(where: { hypot($0.x - p.x, $0.y - p.y) < 7 }) {
             drag = .resizing(id: id, corner: k, start: it.frame)
             pushUndo()
@@ -245,6 +361,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         if let it = item(at: p) {
             selectedLink = nil
             if event.clickCount == 2 { edit(it, at: p); return }
+            if it.kind == .note, event.clickCount == 1 { pressedNote = it.id }
             if it.kind == .checkbox, DesignDrawing.checkSquare(it).insetBy(dx: -3, dy: -3).contains(p), let i = index(it.id) {
                 pushUndo()
                 design.items[i].on.toggle()
@@ -376,6 +493,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
             if max(r.width, r.height) < 6 { r = CGRect(origin: s, size: def) }
             if k.isOneLine { r = CGRect(x: r.minX, y: r.midY - newSize.height / 2, width: max(r.width, 40), height: newSize.height) }
             if k == .radio { r.size.height = newSize.rowGap * 2 }
+            if k == .note { r = CGRect(origin: s, size: def) }
             var it = DesignItem.new(k, at: r, size: newSize, windowType: windowType)
             if k == .note { it.size = .m }
             let snapped = snap(r, excluding: [], parent: nil)
@@ -390,6 +508,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
             startEditing(new: it)
         case .moving(_, let frames, let undone):
             if !undone {
+                if let n = pressedNote { pressedNote = nil; openNote(n); return }
                 if let pp = pendingPick, hypot(p.x - pp.at.x, p.y - pp.at.y) < 3, let i = index(pp.id) {
                     pushUndo()
                     design.items[i].pick = pp.row
@@ -519,7 +638,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
             p.lineWidth = 1.5
             accent.setStroke()
             p.stroke()
-            if selection.count == 1 {
+            if selection.count == 1 && it.kind != .note {
                 for h in handles(it.frame) {
                     let b = NSBezierPath(rect: CGRect(x: h.x - 3.5, y: h.y - 3.5, width: 7, height: 7))
                     NSColor.white.setFill(); b.fill()
@@ -528,6 +647,9 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
             }
         }
         if let b = iconBadge { LeapIcons.drawBadge(at: b.at, icon: item(b.id)?.icon) }
+        for it in DesignDrawing.ordered(design.items) where showsNoteButton(it) {
+            DesignDrawing.drawNoteButton(at: DesignDrawing.noteButtonPoint(it), filled: !(it.note ?? "").isEmpty)
+        }
         if let id = selectedLink, let l = design.links.first(where: { $0.id == id }), let a = item(l.from), let b = item(l.to) {
             let pts = DesignDrawing.route(from: a.frame, to: b.frame)
             let p = NSBezierPath()
@@ -726,6 +848,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
     /// A new item starts with its words selected, ready to type over.
     private func startEditing(new it: DesignItem) {
         switch it.kind {
+        case .note: openNote(it.id, isNew: true)
         case .popup, .field, .slider, .list: begin(it.id, "label")
         case .radio, .tabs: begin(it.id, "choices")
         case .picture: break
@@ -737,6 +860,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         if let p, let lr = DesignDrawing.labelRect(it), lr.insetBy(dx: -3, dy: -3).contains(p) { begin(it.id, "label"); return }
         if let p, let tr = DesignDrawing.titleRect(it), tr.contains(p) { begin(it.id, "title"); return }
         switch it.kind {
+        case .note: openNote(it.id)
         case .popup, .radio, .tabs, .list: begin(it.id, "choices")
         case .slider: begin(it.id, "label")
         case .picture: choosePicture(it.id)
@@ -823,6 +947,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
 
     func commitEdit() {
         finishFreeform()
+        finishNote()
         guard let e = editor else { return }
         editor = nil
         let raw = e.field.currentEditor()?.string ?? e.field.stringValue
@@ -848,6 +973,13 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if let nb = noteBox, control === nb.prompt.field {
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)): finishNote(); return true
+            case #selector(NSResponder.cancelOperation(_:)): finishNote(cancel: true); return true
+            default: return false
+            }
+        }
         if let ff = freeform, control === ff.field {
             if selector == #selector(NSResponder.insertNewline(_:)) {
                 if NSApp.currentEvent?.modifierFlags.contains(.command) == true { finishFreeform() }
@@ -882,6 +1014,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
     // MARK: freeform
 
     func controlTextDidChange(_ obj: Notification) {
+        if let nb = noteBox, (obj.object as? NSTextField) === nb.prompt.field { nb.prompt.fit(); placeNoteBox() }
         if let ff = freeform, (obj.object as? NSTextField) === ff.field { fitFreeform() }
     }
 
@@ -994,4 +1127,8 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         design.items[i].image = name
         changed()
     }
+}
+
+private extension CGPoint {
+    func distance(to q: CGPoint) -> CGFloat { hypot(x - q.x, y - q.y) }
 }

@@ -78,7 +78,7 @@ struct DesignItem: Codable, Identifiable, Equatable {
     var id = UUID().uuidString
     var kind: ItemKind
     var frame: CGRect
-    var title = ""          // window or box title, button, checkbox, label, field and note words
+    var title = ""          // window or box title, button, checkbox, label, field and Note words
     var label = ""          // the linked label of a popup, field, slider or list
     var choices: [String] = []
     var on = false          // a checkbox drawn checked
@@ -90,6 +90,7 @@ struct DesignItem: Codable, Identifiable, Equatable {
     var image: String?      // a picture's file in the design's folder
     var across: Bool?       // radio buttons side by side, not stacked
     var icon: String?       // a button's LEAP icon (LeapIcons)
+    var note: String?       // its note, from its note button, for Claude (a Note keeps its words in title)
 
     /// What a new item starts with.
     static func new(_ kind: ItemKind, at r: CGRect, size: ControlSize, windowType: WindowType) -> DesignItem {
@@ -109,7 +110,7 @@ struct DesignItem: Codable, Identifiable, Equatable {
         case .tabs: it.choices = ["Tab 1", "Tab 2"]
         case .list: it.choices = ["Row 1", "Row 2", "Row 3"]
         case .picture: break
-        case .note: it.title = "Note"
+        case .note: break   // its words are typed in its note box
         }
         return it
     }
@@ -130,7 +131,7 @@ struct DesignItem: Codable, Identifiable, Equatable {
         case .tabs: return CGSize(width: 260, height: 160)
         case .list: return CGSize(width: 180, height: 110)
         case .picture: return CGSize(width: 160, height: 110)
-        case .note: return CGSize(width: 160, height: 70)
+        case .note: return CGSize(width: DesignDrawing.noteIcon, height: DesignDrawing.noteIcon)
         }
     }
 }

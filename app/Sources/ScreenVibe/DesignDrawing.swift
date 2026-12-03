@@ -273,14 +273,50 @@ enum DesignDrawing {
                 say("Picture", in: f, font: .systemFont(ofSize: 12, weight: .semibold), color: t.dim, align: .center)
             }
         case .note:
-            NSGraphicsContext.saveGraphicsState()
-            let sh = NSShadow(); sh.shadowBlurRadius = 5; sh.shadowOffset = NSSize(width: 0, height: -2)
-            sh.shadowColor = NSColor.black.withAlphaComponent(0.18); sh.set()
-            NSColor(hex: "#FFF4A8")!.setFill(); NSBezierPath(rect: f).fill()
-            NSGraphicsContext.restoreGraphicsState()
-            let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(hex: "#3A3300")!]
-            (title as NSString).draw(with: f.insetBy(dx: 8, dy: 7), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: a)
+            drawNoteIcon(CGRect(origin: f.origin, size: CGSize(width: noteIcon, height: noteIcon)))
         }
+    }
+
+    /// A Note on the page: a small yellow note with a turned corner. Its words open in its note box.
+    static let noteIcon: CGFloat = 26
+
+    private static func drawNoteIcon(_ r: CGRect) {
+        let fold: CGFloat = 8
+        let shape = NSBezierPath()
+        shape.move(to: CGPoint(x: r.minX, y: r.minY)); shape.line(to: CGPoint(x: r.maxX, y: r.minY))
+        shape.line(to: CGPoint(x: r.maxX, y: r.maxY - fold)); shape.line(to: CGPoint(x: r.maxX - fold, y: r.maxY))
+        shape.line(to: CGPoint(x: r.minX, y: r.maxY)); shape.close()
+        NSGraphicsContext.saveGraphicsState()
+        let sh = NSShadow(); sh.shadowBlurRadius = 4; sh.shadowOffset = NSSize(width: 0, height: -1.5)
+        sh.shadowColor = NSColor.black.withAlphaComponent(0.25); sh.set()
+        NSColor(hex: "#FFF4A8")!.setFill(); shape.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let edge = NSColor(hex: "#C9B24A")!
+        edge.setStroke(); shape.lineWidth = 1; shape.stroke()
+        let corner = NSBezierPath()
+        corner.move(to: CGPoint(x: r.maxX, y: r.maxY - fold)); corner.line(to: CGPoint(x: r.maxX - fold, y: r.maxY - fold))
+        corner.line(to: CGPoint(x: r.maxX - fold, y: r.maxY)); corner.close()
+        NSColor(hex: "#E6D27A")!.setFill(); corner.fill(); edge.setStroke(); corner.stroke()
+        NSColor(hex: "#8C7A25")!.setFill()
+        for (i, w) in [16, 16, 10].enumerated() { CGRect(x: r.minX + 5, y: r.minY + 7 + CGFloat(i) * 5, width: CGFloat(w), height: 1.6).fill() }
+    }
+
+    /// An item's note button: the markup's note button, smaller, on its top edge just left of the corner handle.
+    static let noteButtonSize: CGFloat = 14
+
+    static func noteButtonPoint(_ it: DesignItem) -> CGPoint {
+        let f = it.frame
+        return CGPoint(x: max(f.minX + noteButtonSize / 2, f.maxX - 14), y: f.minY)
+    }
+
+    static func drawNoteButton(at p: CGPoint, filled: Bool) {
+        NSGraphicsContext.saveGraphicsState()
+        let t = NSAffineTransform()
+        t.translateX(by: p.x, yBy: p.y)
+        t.scale(by: noteButtonSize / 22)
+        t.concat()
+        MarkDrawing.badge(at: .zero, filled: filled)
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     /// Pasted pictures, read once: each has its own file name, so it never changes.

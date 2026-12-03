@@ -126,6 +126,25 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
                     c.mouseDown(with: ev(.leftMouseDown, at))
                     c.mouseUp(with: ev(.leftMouseUp, at))
                 }
+                if let t = env["SCREENVIBE_DESIGN_NOTE"] {
+                    // Test only: "x,y,words|x,y,words": click the item there, then its note button, type, keep (the last
+                    // stays open with SCREENVIBE_DESIGN_NOTE_OPEN). A Note opens with the first click.
+                    let notes = t.components(separatedBy: "|")
+                    for (n, one) in notes.enumerated() {
+                        let parts = one.split(separator: ",", maxSplits: 2).map(String.init)
+                        guard parts.count >= 2, let x = Double(parts[0]), let y = Double(parts[1]) else { continue }
+                        let at = CGPoint(x: x, y: y)
+                        c.mouseDown(with: ev(.leftMouseDown, at)); c.mouseUp(with: ev(.leftMouseUp, at))
+                        if !c.isNoteOpen, let b = c.noteButtonPoint(of: at) {
+                            c.mouseDown(with: ev(.leftMouseDown, b)); c.mouseUp(with: ev(.leftMouseUp, b))
+                        }
+                        if parts.count > 2 { c.typeInNoteBox(parts[2]) }
+                        if n < notes.count - 1 || env["SCREENVIBE_DESIGN_NOTE_OPEN"] == nil { c.keepNoteBox() }
+                    }
+                }
+                if let k = env["SCREENVIBE_DESIGN_POINT"]?.split(separator: ",").compactMap({ Double($0) }), k.count == 2 {
+                    c.pointAt(CGPoint(x: k[0], y: k[1]))   // Test only: the mouse over this point
+                }
                 if let t = env["SCREENVIBE_DESIGN_TOOL"], let k = ItemKind(rawValue: t) { c.tool = .item(k) }
                 if v.count >= 4 {
                     c.mouseDown(with: ev(.leftMouseDown, CGPoint(x: v[0], y: v[1])))
@@ -137,6 +156,11 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
             // After a drag that lets go, wait past the save that follows a change.
             DispatchQueue.main.asyncAfter(deadline: .now() + (env["SCREENVIBE_DESIGN_UP"] != nil ? 1.2 : 0.4)) {
                 if env["SCREENVIBE_DESIGN_UP"] != nil { print("typing still open after the save:", c.isTyping) }
+                if env["SCREENVIBE_DESIGN_NOTE"] != nil {
+                    print("note box open:", c.isNoteOpen)
+                    let said = DesignText.describe(c.design, picture: URL(fileURLWithPath: "/tmp/design.png"), origin: .zero, note: "")
+                    print(said.split(separator: "\n").filter { $0.contains("Note") }.joined(separator: "\n"))
+                }
                 if env["SCREENVIBE_DESIGN_TIME"] != nil {
                     print("app:", NSApp.activationPolicy() == .regular ? "regular" : "menu bar only",
                           "menus:", NSApp.mainMenu?.items.map(\.title).joined(separator: ", ") ?? "none")
@@ -567,9 +591,10 @@ enum DesignText {
                 let base = d.items.first { $0.id == parent }?.frame.origin ?? origin
                 let f = it.frame
                 var line = String(repeating: "   ", count: depth) + "\(number[it.id]!). " + name(it)
-                line += ", at \(Int((f.minX - base.x).rounded())),\(Int((f.minY - base.y).rounded())), \(Int(f.width.rounded()))×\(Int(f.height.rounded()))"
+                line += ", at \(Int((f.minX - base.x).rounded())),\(Int((f.minY - base.y).rounded()))"
+                if it.kind != .note { line += ", \(Int(f.width.rounded()))×\(Int(f.height.rounded()))" }
                 if !it.kind.isContainer && it.kind != .note && it.kind != .picture { line += ", size \(it.size.rawValue.uppercased())" }
-                lines.append(line + ".")
+                if it.kind != .note, let n = it.note, !n.isEmpty { lines.append(line + ". Note: \(q(n))") } else { lines.append(line + ".") }
                 walk(it.id, depth: depth + 1)
             }
         }
@@ -588,7 +613,8 @@ enum DesignText {
 
     private static func q(_ s: String) -> String { "“\(s)”" }
 
-    private static func short(_ it: DesignItem) -> String {
+    /// An item in a few words: its kind and its words.
+    static func short(_ it: DesignItem) -> String {
         let words = it.kind == .window ? it.title : it.title.isEmpty ? it.label : it.title
         let kind = it.kind == .window ? it.windowType.title : it.kind.title
         return words.isEmpty ? kind : "\(kind) \(q(words))"
