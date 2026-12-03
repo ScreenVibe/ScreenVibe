@@ -142,6 +142,18 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
                         if n < notes.count - 1 || env["SCREENVIBE_DESIGN_NOTE_OPEN"] == nil { c.keepNoteBox() }
                     }
                 }
+                if let t = env["SCREENVIBE_DESIGN_MENU"] {
+                    // Test only: "x,y,One\\nTwo": click the Button there, then its v button, type the items, keep (or
+                    // leave open with SCREENVIBE_DESIGN_NOTE_OPEN).
+                    let parts = t.split(separator: ",", maxSplits: 2).map(String.init)
+                    if parts.count == 3, let x = Double(parts[0]), let y = Double(parts[1]) {
+                        let at = CGPoint(x: x, y: y)
+                        c.mouseDown(with: ev(.leftMouseDown, at)); c.mouseUp(with: ev(.leftMouseUp, at))
+                        if let b = c.menuButtonPoint { c.mouseDown(with: ev(.leftMouseDown, b)); c.mouseUp(with: ev(.leftMouseUp, b)) }
+                        c.typeInNoteBox(parts[2].replacingOccurrences(of: "\\n", with: "\n"))
+                        if env["SCREENVIBE_DESIGN_NOTE_OPEN"] == nil { c.keepNoteBox() }
+                    }
+                }
                 if let k = env["SCREENVIBE_DESIGN_POINT"]?.split(separator: ",").compactMap({ Double($0) }), k.count == 2 {
                     c.pointAt(CGPoint(x: k[0], y: k[1]))   // Test only: the mouse over this point
                 }
@@ -156,10 +168,10 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
             // After a drag that lets go, wait past the save that follows a change.
             DispatchQueue.main.asyncAfter(deadline: .now() + (env["SCREENVIBE_DESIGN_UP"] != nil ? 1.2 : 0.4)) {
                 if env["SCREENVIBE_DESIGN_UP"] != nil { print("typing still open after the save:", c.isTyping) }
-                if env["SCREENVIBE_DESIGN_NOTE"] != nil {
+                if env["SCREENVIBE_DESIGN_NOTE"] != nil || env["SCREENVIBE_DESIGN_MENU"] != nil {
                     print("note box open:", c.isNoteOpen)
                     let said = DesignText.describe(c.design, picture: URL(fileURLWithPath: "/tmp/design.png"), origin: .zero, note: "")
-                    print(said.split(separator: "\n").filter { $0.contains("Note") }.joined(separator: "\n"))
+                    print(said.split(separator: "\n").filter { $0.contains("Note") || $0.contains("menu") }.joined(separator: "\n"))
                 }
                 if env["SCREENVIBE_DESIGN_TIME"] != nil {
                     print("app:", NSApp.activationPolicy() == .regular ? "regular" : "menu bar only",
@@ -626,7 +638,7 @@ enum DesignText {
         switch it.kind {
         case .window: return "\(it.windowType.title) \(q(it.title))"
         case .box: return it.title.isEmpty ? "Box (groups what is in it)" : "Box \(q(it.title)) (groups what is in it)"
-        case .button: return "Button \(q(it.title))" + (it.icon.map { " with the LEAP \(LeapIcons.name($0)) icon (\(LeapIcons.url($0)?.path ?? $0 + ".png"))" } ?? "")
+        case .button: return "Button \(q(it.title))" + ((it.menu ?? []).isEmpty ? "" : " with a menu of \(q(it.menu!.joined(separator: " / ")))") + (it.icon.map { " with the LEAP \(LeapIcons.name($0)) icon (\(LeapIcons.url($0)?.path ?? $0 + ".png"))" } ?? "")
         case .popup: return "Popup\(label), choices \(q(choices))" + (it.choices.first.map { ", shows \(q($0))" } ?? "")
         case .checkbox: return "Checkbox \(q(it.title)), \(it.on ? "checked" : "not checked")"
         case .radio: return "Radio buttons\(label)\(it.across == true ? " side by side" : ""), \(q(choices))" + (it.choices.indices.contains(it.pick) ? ", \(q(it.choices[it.pick])) chosen" : "")

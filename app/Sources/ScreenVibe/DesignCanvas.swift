@@ -33,8 +33,8 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
     private var copying = false
     /// The item under the mouse (Select tool): its note button shows.
     private var pointed: String?
-    /// The note box open for an item (its note) or a Note (its words).
-    private var noteBox: (prompt: TextPrompt, id: String, isNew: Bool)?
+    /// The box open for an item's note, a Note's words, or (`menu`) a Button's menu items.
+    private var noteBox: (prompt: TextPrompt, id: String, isNew: Bool, menu: Bool)?
     /// A Note pressed: a click without a drag opens it.
     private var pressedNote: String?
     private static let pasteType = NSPasteboard.PasteboardType("com.screenvibe.design-items")
@@ -227,7 +227,8 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
             var now = item(at: p)?.id
             if let was = item(pointed), DesignDrawing.noteButtonPoint(was).distance(to: p) < 9 { now = was.id }
             if now != pointed { pointed = now; needsDisplay = true }
-            if noteButton(at: p) != nil { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
+            let onMenu = menuButtonItem.map { DesignDrawing.menuButtonPoint($0).distance(to: p) < 8 } ?? false
+            if noteButton(at: p) != nil || onMenu { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
         } else if pointed != nil {
             pointed = nil
             needsDisplay = true
@@ -246,7 +247,31 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
     /// Whether an item shows its note button: pointed at, the one selected, its note open, or holding a note.
     private func showsNoteButton(_ it: DesignItem) -> Bool {
         guard it.kind != .note else { return false }
-        return !(it.note ?? "").isEmpty || it.id == pointed || it.id == noteBox?.id || selection.count == 1 && selection.contains(it.id)
+        return !(it.note ?? "").isEmpty || it.id == pointed || noteBox?.menu == false && it.id == noteBox?.id
+            || selection.count == 1 && selection.contains(it.id)
+    }
+
+    /// The Button whose v button shows: the one selected, or the one whose menu is open.
+    private var menuButtonItem: DesignItem? {
+        if let nb = noteBox, nb.menu { return item(nb.id) }
+        guard selection.count == 1, let it = item(selection.first), it.kind == .button else { return nil }
+        return it
+    }
+
+    /// Opens the box for a Button's menu items, one per line.
+    func openMenu(_ id: String) {
+        commitEdit()
+        guard let it = item(id) else { return }
+        let prompt = TextPrompt(question: "Menu for \(DesignText.short(it))", text: (it.menu ?? []).joined(separator: "\n"),
+                                color: DesignDrawing.accent)
+        prompt.field.delegate = self
+        prompt.appearance = NSAppearance(named: .aqua)
+        prompt.layer?.backgroundColor = NSColor(hex: "#ECECEC")!.cgColor
+        addSubview(prompt)
+        noteBox = (prompt, id, false, true)
+        placeNoteBox()
+        window?.makeFirstResponder(prompt.field)
+        needsDisplay = true
     }
 
     /// The item whose note button is at `p`, topmost first.
@@ -267,7 +292,7 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         prompt.appearance = NSAppearance(named: .aqua)
         prompt.layer?.backgroundColor = NSColor(hex: "#ECECEC")!.cgColor
         addSubview(prompt)
-        noteBox = (prompt, id, isNew)
+        noteBox = (prompt, id, isNew, false)
         placeNoteBox()
         window?.makeFirstResponder(prompt.field)
         needsDisplay = true
@@ -292,6 +317,15 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         if window?.firstResponder == nil || window?.firstResponder is NSTextView { window?.makeFirstResponder(self) }
         needsDisplay = true
         guard let i = index(nb.id) else { return }
+        if nb.menu {
+            let raw = nb.prompt.field.currentEditor()?.string ?? nb.prompt.field.stringValue
+            let items = raw.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            guard !cancel, items != design.items[i].menu ?? [] else { return }
+            pushUndo()
+            design.items[i].menu = items.isEmpty ? nil : items
+            changed()
+            return
+        }
         let isNote = design.items[i].kind == .note
         if isNote && (text.isEmpty && !cancel || cancel && nb.isNew) {
             // A Note with nothing in it is not kept (a new one goes as if never made).
@@ -323,6 +357,9 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         needsDisplay = true
     }
 
+    /// Test only: where the selected Button's v button is.
+    var menuButtonPoint: CGPoint? { menuButtonItem.map(DesignDrawing.menuButtonPoint) }
+
     /// Test only: where an item's note button is.
     func noteButtonPoint(of p: CGPoint) -> CGPoint? { item(at: p).map(DesignDrawing.noteButtonPoint) }
 
@@ -334,6 +371,10 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         pressedNote = nil
         if tool == .select, let id = noteButton(at: p) {
             openNote(id)
+            return
+        }
+        if tool == .select, let it = menuButtonItem, DesignDrawing.menuButtonPoint(it).distance(to: p) < 8 {
+            openMenu(it.id)
             return
         }
         if tool == .select, let b = iconBadge, hypot(b.at.x - p.x, b.at.y - p.y) < 11 {
@@ -649,6 +690,9 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         if let b = iconBadge { LeapIcons.drawBadge(at: b.at, icon: item(b.id)?.icon) }
         for it in DesignDrawing.ordered(design.items) where showsNoteButton(it) {
             DesignDrawing.drawNoteButton(at: DesignDrawing.noteButtonPoint(it), filled: !(it.note ?? "").isEmpty)
+        }
+        if let it = menuButtonItem {
+            DesignDrawing.drawMenuButton(at: DesignDrawing.menuButtonPoint(it), filled: !(it.menu ?? []).isEmpty)
         }
         if let id = selectedLink, let l = design.links.first(where: { $0.id == id }), let a = item(l.from), let b = item(l.to) {
             let pts = DesignDrawing.route(from: a.frame, to: b.frame)
@@ -974,6 +1018,12 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if let nb = noteBox, control === nb.prompt.field {
+            if nb.menu, selector == #selector(NSResponder.insertNewline(_:)), NSApp.currentEvent?.modifierFlags.contains(.command) != true {
+                textView.insertNewlineIgnoringFieldEditor(nil)
+                nb.prompt.fit()
+                placeNoteBox()
+                return true
+            }
             switch selector {
             case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)): finishNote(); return true
             case #selector(NSResponder.cancelOperation(_:)): finishNote(cancel: true); return true

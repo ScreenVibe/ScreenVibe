@@ -91,6 +91,7 @@ struct DesignItem: Codable, Identifiable, Equatable {
     var across: Bool?       // radio buttons side by side, not stacked
     var icon: String?       // a button's LEAP icon (LeapIcons)
     var note: String?       // its note, from its note button, for Claude (a Note keeps its words in title)
+    var menu: [String]?     // a Button's menu items, from its v button
 
     /// What a new item starts with.
     static func new(_ kind: ItemKind, at r: CGRect, size: ControlSize, windowType: WindowType) -> DesignItem {

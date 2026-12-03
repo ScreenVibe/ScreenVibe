@@ -193,6 +193,10 @@ enum DesignDrawing {
             if let tr = titleRect(it) { say(title, in: tr, font: boxFont, color: t.text) }
         case .button:
             rounded(f, min(7, f.height / 3), fill: t.control, stroke: t.border)
+            // A Button with a menu: a small down arrow on the right, its words and icon centered in the rest.
+            let hasMenu = !(it.menu ?? []).isEmpty
+            if hasMenu { chevron(at: CGPoint(x: f.maxX - 13, y: f.midY + 0.5), width: it.size == .s ? 6 : 7, color: t.text) }
+            let f = hasMenu ? CGRect(x: f.minX, y: f.minY, width: f.width - 16, height: f.height) : f
             if let icon = it.icon, let img = LeapIcons.image(icon, small: true) {
                 // The small LEAP icon left of the words, the two centered together.
                 let a: [NSAttributedString.Key: Any] = [.font: font]
@@ -317,6 +321,37 @@ enum DesignDrawing {
         t.concat()
         MarkDrawing.badge(at: .zero, filled: filled)
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private static func chevron(at c: CGPoint, width w: CGFloat, color: NSColor, line: CGFloat = 1.5) {
+        let v = NSBezierPath()
+        v.move(to: CGPoint(x: c.x - w / 2, y: c.y - w / 4)); v.line(to: CGPoint(x: c.x, y: c.y + w / 4))
+        v.line(to: CGPoint(x: c.x + w / 2, y: c.y - w / 4))
+        v.lineWidth = line; v.lineCapStyle = .round; v.lineJoinStyle = .round
+        color.setStroke(); v.stroke()
+    }
+
+    /// A selected Button's v button, for its menu items: on its bottom edge, under the note button.
+    static func menuButtonPoint(_ it: DesignItem) -> CGPoint {
+        CGPoint(x: noteButtonPoint(it).x, y: it.frame.maxY)
+    }
+
+    /// The note button's size and look, with a down arrow; dark once the Button has a menu.
+    static func drawMenuButton(at p: CGPoint, filled: Bool) {
+        let r = CGRect(x: p.x - noteButtonSize / 2, y: p.y - noteButtonSize / 2, width: noteButtonSize, height: noteButtonSize)
+        NSGraphicsContext.saveGraphicsState()
+        let sh = NSShadow(); sh.shadowBlurRadius = 3; sh.shadowOffset = NSSize(width: 0, height: -1)
+        sh.shadowColor = NSColor.black.withAlphaComponent(0.4); sh.set()
+        (filled ? NSColor(white: 0.1, alpha: 1) : NSColor.white).setFill()
+        NSBezierPath(ovalIn: r).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        if !filled {
+            let ring = NSBezierPath(ovalIn: r.insetBy(dx: 0.5, dy: 0.5))
+            ring.lineWidth = 1
+            NSColor(white: 0.33, alpha: 1).setStroke()
+            ring.stroke()
+        }
+        chevron(at: CGPoint(x: p.x, y: p.y + 0.5), width: 6, color: filled ? .white : NSColor(white: 0.2, alpha: 1), line: 1.4)
     }
 
     /// Pasted pictures, read once: each has its own file name, so it never changes.
