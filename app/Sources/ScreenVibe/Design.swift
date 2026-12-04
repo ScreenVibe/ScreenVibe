@@ -58,6 +58,8 @@ enum ItemKind: String, Codable, CaseIterable {
 
     /// Has a label linked to its left (or above, for a list), which moves with it.
     var hasLabel: Bool { self == .popup || self == .field || self == .slider || self == .list || self == .radio }
+    /// Its label can sit above it instead of at its left, with the label button.
+    var canLabelAbove: Bool { self == .popup || self == .field || self == .slider }
 
     /// Choices typed one per line.
     var hasChoices: Bool { self == .popup || self == .radio || self == .tabs || self == .list }
@@ -92,6 +94,7 @@ struct DesignItem: Codable, Identifiable, Equatable {
     var icon: String?       // a button's LEAP icon (LeapIcons)
     var note: String?       // its note, from its note button, for Claude (a Note keeps its words in title)
     var menu: [String]?     // a Button's menu items, from its v button
+    var labelAbove: Bool?   // a popup's, field's or slider's label above it, from its label button (else at its left)
 
     /// What a new item starts with.
     static func new(_ kind: ItemKind, at r: CGRect, size: ControlSize, windowType: WindowType) -> DesignItem {

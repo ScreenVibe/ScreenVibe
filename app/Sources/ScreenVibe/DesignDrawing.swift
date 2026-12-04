@@ -33,12 +33,18 @@ enum DesignDrawing {
 
     static func labelFont(_ it: DesignItem) -> NSFont { it.size.font }
 
-    /// The linked label: left of a popup, field or slider; above a list.
+    /// Whether the linked label sits above: always for a list; for a popup, field or slider once its label button says so.
+    static func labelOnTop(_ it: DesignItem) -> Bool {
+        it.kind == .list || it.kind.canLabelAbove && it.labelAbove == true
+    }
+
+    /// The linked label: left of a popup, field or slider (or above it); above a list.
     static func labelRect(_ it: DesignItem) -> CGRect? {
         guard it.kind.hasLabel, !it.label.isEmpty else { return nil }
         let s = (it.label as NSString).size(withAttributes: [.font: labelFont(it)])
-        if it.kind == .list {
-            return CGRect(x: it.frame.minX, y: it.frame.minY - s.height - 4, width: ceil(s.width) + 2, height: ceil(s.height))
+        if labelOnTop(it) {
+            let gap: CGFloat = it.kind == .list ? 4 : 3
+            return CGRect(x: it.frame.minX, y: it.frame.minY - ceil(s.height) - gap, width: ceil(s.width) + 2, height: ceil(s.height))
         }
         let midY = it.kind == .radio ? (rows(it).first?.midY ?? it.frame.midY) : it.frame.midY
         return CGRect(x: it.frame.minX - 8 - ceil(s.width), y: midY - s.height / 2, width: ceil(s.width) + 2, height: ceil(s.height))
@@ -183,7 +189,7 @@ enum DesignDrawing {
         let f = it.frame, font = it.size.font
         let title = hide == "title" ? "" : it.title
         if let lr = labelRect(it), hide != "label" {
-            say(it.label, in: lr, font: font, color: t.dim, align: it.kind == .list ? .left : .right)
+            say(it.label, in: lr, font: font, color: t.dim, align: labelOnTop(it) ? .left : .right)
         }
         switch it.kind {
         case .window:
@@ -338,6 +344,35 @@ enum DesignDrawing {
 
     /// The note button's size and look, with a down arrow; dark once the Button has a menu.
     static func drawMenuButton(at p: CGPoint, filled: Bool) {
+        roundButton(at: p, filled: filled)
+        chevron(at: CGPoint(x: p.x, y: p.y + 0.5), width: 6, color: filled ? .white : NSColor(white: 0.2, alpha: 1), line: 1.4)
+    }
+
+    /// A selected popup's, field's or slider's label button: at the top-left corner of its selection outline.
+    static func labelButtonPoint(_ it: DesignItem) -> CGPoint {
+        let b = bounds(it).insetBy(dx: -3, dy: -3)
+        return CGPoint(x: b.minX, y: b.minY)
+    }
+
+    /// The note button's size and look, with an arrow to where the label goes: white, arrow up, while the label is at the
+    /// left; dark, arrow left, once it is above.
+    static func drawLabelButton(at p: CGPoint, above: Bool) {
+        roundButton(at: p, filled: above)
+        let a = NSBezierPath()
+        if above {
+            a.move(to: CGPoint(x: p.x + 3, y: p.y)); a.line(to: CGPoint(x: p.x - 3, y: p.y))
+            a.move(to: CGPoint(x: p.x - 0.5, y: p.y - 2.5)); a.line(to: CGPoint(x: p.x - 3, y: p.y)); a.line(to: CGPoint(x: p.x - 0.5, y: p.y + 2.5))
+        } else {
+            a.move(to: CGPoint(x: p.x, y: p.y + 3)); a.line(to: CGPoint(x: p.x, y: p.y - 3))
+            a.move(to: CGPoint(x: p.x - 2.5, y: p.y - 0.5)); a.line(to: CGPoint(x: p.x, y: p.y - 3)); a.line(to: CGPoint(x: p.x + 2.5, y: p.y - 0.5))
+        }
+        a.lineWidth = 1.4; a.lineCapStyle = .round; a.lineJoinStyle = .round
+        (above ? NSColor.white : NSColor(white: 0.2, alpha: 1)).setStroke()
+        a.stroke()
+    }
+
+    /// The round button under the v and label arrows: white with a grey ring, or dark.
+    private static func roundButton(at p: CGPoint, filled: Bool) {
         let r = CGRect(x: p.x - noteButtonSize / 2, y: p.y - noteButtonSize / 2, width: noteButtonSize, height: noteButtonSize)
         NSGraphicsContext.saveGraphicsState()
         let sh = NSShadow(); sh.shadowBlurRadius = 3; sh.shadowOffset = NSSize(width: 0, height: -1)
@@ -351,7 +386,6 @@ enum DesignDrawing {
             NSColor(white: 0.33, alpha: 1).setStroke()
             ring.stroke()
         }
-        chevron(at: CGPoint(x: p.x, y: p.y + 0.5), width: 6, color: filled ? .white : NSColor(white: 0.2, alpha: 1), line: 1.4)
     }
 
     /// Pasted pictures, read once: each has its own file name, so it never changes.

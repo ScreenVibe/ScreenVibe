@@ -154,6 +154,16 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
                         if env["SCREENVIBE_DESIGN_NOTE_OPEN"] == nil { c.keepNoteBox() }
                     }
                 }
+                if let t = env["SCREENVIBE_DESIGN_LABEL"] {
+                    // Test only: "x,y|x,y": click the item there, then its label button.
+                    for one in t.split(separator: "|") {
+                        let k = one.split(separator: ",").compactMap { Double($0) }
+                        guard k.count == 2 else { continue }
+                        let at = CGPoint(x: k[0], y: k[1])
+                        c.mouseDown(with: ev(.leftMouseDown, at)); c.mouseUp(with: ev(.leftMouseUp, at))
+                        if let b = c.labelButtonPoint { c.mouseDown(with: ev(.leftMouseDown, b)); c.mouseUp(with: ev(.leftMouseUp, b)) }
+                    }
+                }
                 if let k = env["SCREENVIBE_DESIGN_POINT"]?.split(separator: ",").compactMap({ Double($0) }), k.count == 2 {
                     c.pointAt(CGPoint(x: k[0], y: k[1]))   // Test only: the mouse over this point
                 }
@@ -168,6 +178,10 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
             // After a drag that lets go, wait past the save that follows a change.
             DispatchQueue.main.asyncAfter(deadline: .now() + (env["SCREENVIBE_DESIGN_UP"] != nil ? 1.2 : 0.4)) {
                 if env["SCREENVIBE_DESIGN_UP"] != nil { print("typing still open after the save:", c.isTyping) }
+                if env["SCREENVIBE_DESIGN_LABEL"] != nil {
+                    let said = DesignText.describe(c.design, picture: URL(fileURLWithPath: "/tmp/design.png"), origin: .zero, note: "")
+                    print(said.split(separator: "\n").filter { $0.contains("label") }.joined(separator: "\n"))
+                }
                 if env["SCREENVIBE_DESIGN_NOTE"] != nil || env["SCREENVIBE_DESIGN_MENU"] != nil {
                     print("note box open:", c.isNoteOpen)
                     let said = DesignText.describe(c.design, picture: URL(fileURLWithPath: "/tmp/design.png"), origin: .zero, note: "")
@@ -634,7 +648,7 @@ enum DesignText {
 
     private static func name(_ it: DesignItem) -> String {
         let choices = it.choices.joined(separator: " / ")
-        let label = it.label.isEmpty ? "" : ", label \(q(it.label))"
+        let label = it.label.isEmpty ? "" : ", label \(q(it.label))" + (DesignDrawing.labelOnTop(it) && it.kind != .list ? " above it" : "")
         switch it.kind {
         case .window: return "\(it.windowType.title) \(q(it.title))"
         case .box: return it.title.isEmpty ? "Box (groups what is in it)" : "Box \(q(it.title)) (groups what is in it)"

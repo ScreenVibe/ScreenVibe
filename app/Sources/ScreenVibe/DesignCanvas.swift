@@ -228,7 +228,8 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
             if let was = item(pointed), DesignDrawing.noteButtonPoint(was).distance(to: p) < 9 { now = was.id }
             if now != pointed { pointed = now; needsDisplay = true }
             let onMenu = menuButtonItem.map { DesignDrawing.menuButtonPoint($0).distance(to: p) < 8 } ?? false
-            if noteButton(at: p) != nil || onMenu { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
+            let onLabel = labelButtonItem.map { DesignDrawing.labelButtonPoint($0).distance(to: p) < 8 } ?? false
+            if noteButton(at: p) != nil || onMenu || onLabel { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
         } else if pointed != nil {
             pointed = nil
             needsDisplay = true
@@ -256,6 +257,21 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         if let nb = noteBox, nb.menu { return item(nb.id) }
         guard selection.count == 1, let it = item(selection.first), it.kind == .button else { return nil }
         return it
+    }
+
+    /// The popup, field or slider whose label button shows: the one selected, when its label has words.
+    private var labelButtonItem: DesignItem? {
+        guard selection.count == 1, let it = item(selection.first), it.kind.canLabelAbove, !it.label.isEmpty else { return nil }
+        return it
+    }
+
+    /// Moves a popup's, field's or slider's label above it, or back to its left. The control itself stays put.
+    func flipLabel(_ id: String) {
+        guard let i = design.items.firstIndex(where: { $0.id == id }) else { return }
+        pushUndo()
+        design.items[i].labelAbove = design.items[i].labelAbove == true ? nil : true
+        changed()
+        needsDisplay = true
     }
 
     /// Opens the box for a Button's menu items, one per line.
@@ -360,6 +376,9 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
     /// Test only: where the selected Button's v button is.
     var menuButtonPoint: CGPoint? { menuButtonItem.map(DesignDrawing.menuButtonPoint) }
 
+    /// Test only: where the selected popup's, field's or slider's label button is.
+    var labelButtonPoint: CGPoint? { labelButtonItem.map(DesignDrawing.labelButtonPoint) }
+
     /// Test only: where an item's note button is.
     func noteButtonPoint(of p: CGPoint) -> CGPoint? { item(at: p).map(DesignDrawing.noteButtonPoint) }
 
@@ -375,6 +394,10 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         }
         if tool == .select, let it = menuButtonItem, DesignDrawing.menuButtonPoint(it).distance(to: p) < 8 {
             openMenu(it.id)
+            return
+        }
+        if tool == .select, let it = labelButtonItem, DesignDrawing.labelButtonPoint(it).distance(to: p) < 8 {
+            flipLabel(it.id)
             return
         }
         if tool == .select, let b = iconBadge, hypot(b.at.x - p.x, b.at.y - p.y) < 11 {
@@ -694,6 +717,9 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
         if let it = menuButtonItem {
             DesignDrawing.drawMenuButton(at: DesignDrawing.menuButtonPoint(it), filled: !(it.menu ?? []).isEmpty)
         }
+        if let it = labelButtonItem {
+            DesignDrawing.drawLabelButton(at: DesignDrawing.labelButtonPoint(it), above: it.labelAbove == true)
+        }
         if let id = selectedLink, let l = design.links.first(where: { $0.id == id }), let a = item(l.from), let b = item(l.to) {
             let pts = DesignDrawing.route(from: a.frame, to: b.frame)
             let p = NSBezierPath()
@@ -934,8 +960,9 @@ final class DesignCanvas: NSView, NSTextFieldDelegate {
                 var probe = it
                 if probe.label.isEmpty { probe.label = "Label:" }
                 r = DesignDrawing.labelRect(probe) ?? it.frame
-                r = CGRect(x: r.maxX - max(r.width, 90), y: r.minY - 2, width: max(r.width, 90), height: r.height + 4)
-                f.alignment = it.kind == .list ? .left : .right
+                let onTop = DesignDrawing.labelOnTop(it)
+                r = CGRect(x: onTop ? r.minX : r.maxX - max(r.width, 90), y: r.minY - 2, width: max(r.width, 90), height: r.height + 4)
+                f.alignment = onTop ? .left : .right
                 f.stringValue = it.label
             case "choices":
                 multi = true
