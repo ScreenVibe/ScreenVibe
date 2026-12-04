@@ -2,16 +2,16 @@ import AppKit
 
 /// Opens on Send: the marked picture, every numbered request (editable), a note for the whole markup and the session.
 /// Return sends, Cancel goes back to the markup, Esc closes the markup.
-final class SendWindow: NSPanel, NSTextFieldDelegate {
+final class SendWindow: NSPanel, NSTextViewDelegate {
     /// `spots`: nil when Blur private info is off.
     var onSend: ((_ words: [String], _ markNotes: [String?], _ note: String, _ session: SessionInfo, _ spots: [Spot]?) -> Void)?
     var onCancel: (() -> Void)?
     var onQuit: (() -> Void)?
 
     private static let columnWidth: CGFloat = 480
-    private var fields: [GrowingField] = []
-    private var markNotes: [Int: GrowingField] = [:]   // only marks that have a note get a box for it
-    private let note = GrowingField(minHeight: 64)
+    private var fields: [TextBox] = []
+    private var markNotes: [Int: TextBox] = [:]   // only marks that have a note get a box for it
+    private let note = TextBox(grows: false)
     private let popup = NSPopUpButton()
     private let sendButton = NSButton(title: "Send", target: nil, action: nil)
     private var sessions: [SessionInfo] = []
@@ -50,30 +50,22 @@ final class SendWindow: NSPanel, NSTextFieldDelegate {
         column.alignment = .leading
         column.spacing = 12
         for (i, m) in marks.enumerated() {
-            let field = GrowingField(minHeight: 0)
+            let field = TextBox(grows: true)
             // A tool's own words when it asks for them; otherwise the mark's note.
-            field.stringValue = m.asksForWords ? m.text : m.extra
-            field.delegate = self
+            field.text = m.asksForWords ? m.text : m.extra
+            field.textView.delegate = self
             fields.append(field)
-            var noteField: GrowingField?
+            var noteField: TextBox?
             if m.asksForWords, !m.extra.isEmpty {
-                let f = GrowingField(minHeight: 0)
-                f.stringValue = m.extra
-                f.delegate = self
+                let f = TextBox(grows: true)
+                f.text = m.extra
+                f.textView.delegate = self
                 markNotes[i] = f
                 noteField = f
             }
             column.addArrangedSubview(row(number: i + 1, color: m.color, name: Output.name(of: m), field: field,
                                           note: noteField, warning: nil))
         }
-        let noteLabel = NSTextField(labelWithString: "Note for the whole markup")
-        noteLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        if !marks.isEmpty { column.setCustomSpacing(18, after: column.arrangedSubviews.last!) }
-        column.addArrangedSubview(noteLabel)
-        note.delegate = self
-        note.width = Self.columnWidth
-        column.addArrangedSubview(note)
-
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -91,15 +83,29 @@ final class SendWindow: NSPanel, NSTextFieldDelegate {
             column.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
             doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
             scroll.widthAnchor.constraint(equalToConstant: Self.columnWidth + 4),
-            scroll.heightAnchor.constraint(lessThanOrEqualToConstant: 520),
+            scroll.heightAnchor.constraint(lessThanOrEqualToConstant: 360),
         ])
         let fit = scroll.heightAnchor.constraint(equalTo: doc.heightAnchor)
-        fit.priority = .defaultHigh
+        fit.priority = .init(740)   // below the names' hold on their height, so a long list scrolls instead of squeezing them
         fit.isActive = true
+        scroll.setContentHuggingPriority(.defaultHigh, for: .vertical)
 
-        let top = NSStackView(views: [left, scroll])
+        // The note for the whole markup fills the rest of the column, down to the picture's bottom edge.
+        let noteLabel = NSTextField(labelWithString: "Note for the whole markup")
+        noteLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        note.textView.delegate = self
+        let right = NSStackView(views: marks.isEmpty ? [noteLabel, note] : [scroll, noteLabel, note])
+        right.orientation = .vertical
+        right.alignment = .leading
+        right.spacing = 6
+        if !marks.isEmpty { right.setCustomSpacing(18, after: scroll) }
+        note.width = Self.columnWidth
+        note.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+
+        let top = NSStackView(views: [left, right])
         top.alignment = .top
         top.spacing = 20
+        right.heightAnchor.constraint(greaterThanOrEqualTo: left.heightAnchor).isActive = true
 
         // Session, Cancel, Send.
         let sendTo = NSTextField(labelWithString: "Send to")
@@ -139,7 +145,12 @@ final class SendWindow: NSPanel, NSTextFieldDelegate {
         loadSessions()
         validate()
         refresh = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.loadSessions() }
-        for f in fields + Array(markNotes.values) + [note] { f.fit() }
+        // Tab goes through the boxes in order, the note last.
+        var boxes: [TextBox] = []
+        for i in fields.indices { boxes.append(fields[i]); if let n = markNotes[i] { boxes.append(n) } }
+        boxes.append(note)
+        for (i, b) in boxes.enumerated() { b.textView.nextKeyView = boxes[(i + 1) % boxes.count].textView }
+        self.boxes = boxes
         layoutIfNeeded()
         setContentSize(content.fittingSize)
     }
@@ -150,7 +161,24 @@ final class SendWindow: NSPanel, NSTextFieldDelegate {
         let f = frame
         setFrameOrigin(CGPoint(x: screen.frame.midX - f.width / 2, y: screen.frame.midY - f.height / 2))
         makeKeyAndOrderFront(nil)
-        makeFirstResponder(note)
+        makeFirstResponder(note.textView)
+    }
+
+    private var boxes: [TextBox] = []
+
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let done = super.makeFirstResponder(responder)
+        for b in boxes { b.isFocused = firstResponder === b.textView }
+        return done
+    }
+
+    /// Test only: types into the first request and the note, as if from the keyboard, and leaves the note in front.
+    func typeForTest(field: String?, note words: String?) {
+        if let field, let f = fields.first, makeFirstResponder(f.textView) {
+            f.textView.insertText(field, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        makeFirstResponder(note.textView)
+        if let words { note.textView.insertText(words, replacementRange: NSRange(location: NSNotFound, length: 0)) }
     }
 
     override func close() {
@@ -158,7 +186,7 @@ final class SendWindow: NSPanel, NSTextFieldDelegate {
         super.close()
     }
 
-    private func row(number: Int, color: NSColor, name: String, field: GrowingField, note: GrowingField?,
+    private func row(number: Int, color: NSColor, name: String, field: TextBox, note: TextBox?,
                      warning: String?) -> NSView {
         let dot = NumberDot(number: number, color: color)
         let label = NSTextField(labelWithString: name)
@@ -241,52 +269,111 @@ final class SendWindow: NSPanel, NSTextFieldDelegate {
 
     override func cancelOperation(_ sender: Any?) { onQuit?() }
 
-    func controlTextDidChange(_ obj: Notification) {
-        (obj.object as? GrowingField)?.fit()
+    func textDidChange(_ notification: Notification) {
+        let tv = notification.object as? NSTextView
+        boxes.first { $0.textView === tv }?.fit()
         validate()
     }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        if selector == #selector(NSResponder.cancelOperation(_:)) { onQuit?(); return true }
-        guard selector == #selector(NSResponder.insertNewline(_:)), NSApp.currentEvent?.modifierFlags.contains(.shift) == true
-        else { return false }
-        textView.insertNewlineIgnoringFieldEditor(nil)
-        return true
+    /// In every box: Return sends; Shift- or Option-Return starts a new line; Tab moves to the next box; Esc closes.
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.cancelOperation(_:)): onQuit?(); return true
+        case #selector(NSResponder.insertNewline(_:)):
+            if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { return false }
+            sendPressed(); return true
+        case #selector(NSResponder.insertTab(_:)): selectNextKeyView(nil); return true
+        case #selector(NSResponder.insertBacktab(_:)): selectPreviousKeyView(nil); return true
+        default: return false
+        }
     }
 }
 
-/// A text box that wraps and grows down as the words need more lines. Shift-Return (or ⌥Return) starts a new line.
-final class GrowingField: NSTextField {
+/// A text box in the Send window. Words wrap onto as many lines as they need. A request's box grows down with them;
+/// the note's box (`grows: false`) fills the space it is given and scrolls once full.
+final class TextBox: NSView {
+    let textView = NSTextView(usingTextLayoutManager: false)
     var width: CGFloat = 400 { didSet { widthConstraint.constant = width; fit() } }
-    private let minHeight: CGFloat
+    var isFocused = false { didSet { if isFocused != oldValue { needsDisplay = true } } }
+    private let grows: Bool
     private lazy var widthConstraint = widthAnchor.constraint(equalToConstant: width)
-    private lazy var heightConstraint = heightAnchor.constraint(equalToConstant: 30)
+    private lazy var heightConstraint = heightAnchor.constraint(equalToConstant: 34)
+    private static let edge = NSSize(width: 3, height: 2)   // between the box's edge and the words' area
 
-    init(minHeight: CGFloat) {
-        self.minHeight = minHeight
+    init(grows: Bool) {
+        self.grows = grows
         super.init(frame: .zero)
-        font = .systemFont(ofSize: 14)
-        usesSingleLineMode = false
-        cell?.wraps = true
-        cell?.isScrollable = false
-        lineBreakMode = .byWordWrapping
-        isBezeled = true
-        bezelStyle = .roundedBezel
         translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 8
         widthConstraint.isActive = true
-        heightConstraint.isActive = true
+        textView.font = .systemFont(ofSize: 14)
+        textView.textColor = .labelColor
+        textView.drawsBackground = false
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.textContainerInset = NSSize(width: 4, height: 6)
+        let inner: NSView
+        if grows {
+            textView.isVerticallyResizable = false
+            textView.textContainer?.widthTracksTextView = true
+            textView.textContainer?.containerSize = NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude)
+            inner = textView
+            heightConstraint.isActive = true
+        } else {
+            let scroll = NSScrollView()
+            scroll.drawsBackground = false
+            scroll.borderType = .noBorder
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            textView.isVerticallyResizable = true
+            textView.autoresizingMask = [.width]
+            textView.textContainer?.widthTracksTextView = true
+            textView.textContainer?.containerSize = NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude)
+            scroll.documentView = textView
+            inner = scroll
+            setContentHuggingPriority(.init(1), for: .vertical)
+        }
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.edge.width),
+            inner.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.edge.width),
+            inner.topAnchor.constraint(equalTo: topAnchor, constant: Self.edge.height),
+            inner.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.edge.height),
+        ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    var text: String { currentEditor()?.string ?? stringValue }
-
-    func fit() {
-        let s = (text.isEmpty ? " " : text) as NSString
-        let b = s.boundingRect(with: CGSize(width: width - 12, height: 10_000), options: [.usesLineFragmentOrigin],
-                               attributes: [.font: font!])
-        heightConstraint.constant = max(minHeight, ceil(b.height) + 10)
+    var text: String {
+        get { textView.string }
+        set { textView.string = newValue; fit() }
     }
+
+    /// A request's box: as tall as its words, one line at least.
+    func fit() {
+        guard grows, let lm = textView.layoutManager, let tc = textView.textContainer else { return }
+        let w = width - Self.edge.width * 2
+        if textView.frame.width != w { textView.setFrameSize(NSSize(width: w, height: textView.frame.height)) }
+        lm.ensureLayout(for: tc)
+        let lines = max(lm.usedRect(for: tc).height, lm.defaultLineHeight(for: textView.font ?? .systemFont(ofSize: 14)))
+        heightConstraint.constant = ceil(lines) + textView.textContainerInset.height * 2 + Self.edge.height * 2
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    /// Filled like a text field; a blue edge while typing in it.
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        layer?.borderWidth = isFocused ? 3 : 1
+        layer?.borderColor = (isFocused ? NSColor.keyboardFocusIndicatorColor.withAlphaComponent(1)
+                              : NSColor.separatorColor).cgColor
+    }
+
+    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(textView) }
 }
 
 private final class NumberDot: NSView {
@@ -299,7 +386,7 @@ private final class NumberDot: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: 26).isActive = true
-        heightAnchor.constraint(equalToConstant: 42).isActive = true
+        heightAnchor.constraint(equalToConstant: 48).isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -307,7 +394,7 @@ private final class NumberDot: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         // Sits level with the text box, under the tool's name.
-        MarkDrawing.tag(number, at: CGPoint(x: 13, y: 29), color: color)
+        MarkDrawing.tag(number, at: CGPoint(x: 13, y: 35), color: color)
     }
 }
 

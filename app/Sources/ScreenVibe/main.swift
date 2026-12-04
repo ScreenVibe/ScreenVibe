@@ -143,17 +143,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let beat = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
                     held = max(held, Date().timeIntervalSince(last)); last = Date()
                 }
+                if let n = Int(ProcessInfo.processInfo.environment["SCREENVIBE_DEMO_SEND_MARKS"] ?? ""), let c = o.canvas.crop {
+                    o.canvas.restore(crop: c, marks: Array(o.canvas.marks.prefix(n)))   // test only: just the first n marks
+                }
                 o.openSend { w in
                     beat.invalidate()
                     print(String(format: "send window after %.2f s, main thread held at most %.2f s",
                                  Date().timeIntervalSince(start), held))
                     fflush(stdout)
+                    var wait = 0.5
+                    if let typed = ProcessInfo.processInfo.environment["SCREENVIBE_DEMO_SEND_TYPE"] {
+                        // Test only: 'request|note line|next line' types into the first request and the note, pressing
+                        // Shift-Return between note lines and Return at the end. Nothing is sent.
+                        w.onSend = { words, _, note, _, _ in
+                            print("Return would send. Request 1: \(words.first ?? "")\nNote: \(note)"); fflush(stdout)
+                        }
+                        let parts = typed.components(separatedBy: "|")
+                        func press(shift: Bool) {
+                            if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? .shift : [],
+                                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                                        context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                                        isARepeat: false, keyCode: 36) { NSApp.postEvent(e, atStart: false) }
+                        }
+                        var steps: [() -> Void] = [{ w.typeForTest(field: parts[0].isEmpty ? nil : parts[0], note: nil) }]
+                        for (i, line) in parts.dropFirst().enumerated() {
+                            if i > 0 { steps.append { press(shift: true) } }
+                            steps.append { w.typeForTest(field: nil, note: line) }
+                        }
+                        steps.append { press(shift: false) }
+                        for (i, step) in steps.enumerated() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2 * Double(i + 1), execute: step) }
+                        wait += 0.2 * Double(steps.count)
+                    }
                     // Only ScreenVibe's own Send window is pictured.
                     guard let path = ProcessInfo.processInfo.environment["SCREENVIBE_DUMP_SEND"] else { return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
                         if let img = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(w.windowNumber), [.boundsIgnoreFraming]) {
                             try? Output.png(img)?.write(to: URL(fileURLWithPath: path))
                         }
+                        exit(0)
                     }
                 }
             }
