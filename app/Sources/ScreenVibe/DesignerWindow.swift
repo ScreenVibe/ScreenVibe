@@ -500,7 +500,6 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
         let w = SendWindow(marks: [], found: [], spots: [], origin: .zero, picture: { _ in img })
         w.title = "Send the design"
         w.onCancel = { [weak self] in self?.sendWindow?.close(); self?.sendWindow = nil }
-        w.onQuit = w.onCancel
         w.onSend = { [weak self] _, _, note, session, _ in
             guard let self, let out = self.makeOutput(note: note) else { return }
             do {

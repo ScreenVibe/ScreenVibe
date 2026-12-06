@@ -1,12 +1,11 @@
 import AppKit
 
 /// Opens on Send: the marked picture, every numbered request (editable), a note for the whole markup and the session.
-/// Return sends, Cancel goes back to the markup, Esc closes the markup.
+/// Return sends; Cancel or Esc goes back to the markup (Esc there closes it).
 final class SendWindow: NSPanel, NSTextViewDelegate {
     /// `spots`: nil when Blur private info is off.
     var onSend: ((_ words: [String], _ markNotes: [String?], _ note: String, _ session: SessionInfo, _ spots: [Spot]?) -> Void)?
     var onCancel: (() -> Void)?
-    var onQuit: (() -> Void)?
 
     private static let columnWidth: CGFloat = 480
     private var fields: [TextBox] = []
@@ -267,7 +266,7 @@ final class SendWindow: NSPanel, NSTextViewDelegate {
 
     @objc private func cancelPressed() { onCancel?() }
 
-    override func cancelOperation(_ sender: Any?) { onQuit?() }
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
 
     func textDidChange(_ notification: Notification) {
         let tv = notification.object as? NSTextView
@@ -275,10 +274,10 @@ final class SendWindow: NSPanel, NSTextViewDelegate {
         validate()
     }
 
-    /// In every box: Return sends; Shift- or Option-Return starts a new line; Tab moves to the next box; Esc closes.
+    /// In every box: Return sends; Shift- or Option-Return starts a new line; Tab moves to the next box; Esc goes back.
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
-        case #selector(NSResponder.cancelOperation(_:)): onQuit?(); return true
+        case #selector(NSResponder.cancelOperation(_:)): onCancel?(); return true
         case #selector(NSResponder.insertNewline(_:)):
             if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { return false }
             sendPressed(); return true

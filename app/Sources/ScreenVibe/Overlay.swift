@@ -234,7 +234,7 @@ final class OverlayController {
                     }
                 }
                 if let m = canvas.marks.last {
-                    print("drew \(Output.name(of: m)) from \(m.start) to \(m.end), area \(m.area.integral)")
+                    print("drew \(Output.name(of: m)) from \(m.start) to \(m.end), area \(m.area.integral), box open: \(canvas.editorField != nil)")
                 }
             case "a":   // answer the open question box with the rest of the word ("_" for spaces), then Return
                 let words = bits.dropFirst().joined(separator: ":").replacingOccurrences(of: "_", with: " ")
@@ -242,7 +242,7 @@ final class OverlayController {
                     tv.insertText(words, replacementRange: NSRange(location: 0, length: (tv.string as NSString).length))
                     _ = canvas.control(f, textView: tv, doCommandBy: #selector(NSResponder.insertNewline(_:)))
                 }
-                print("marks: " + canvas.marks.map { "\(Output.name(of: $0)) “\($0.text)”" }.joined(separator: ", "))
+                print("marks: " + canvas.marks.map { "\(Output.name(of: $0)) “\($0.text)”" + ($0.extra.isEmpty ? "" : " note “\($0.extra)”") }.joined(separator: ", "))
             case "msg":   // what Claude would read (the words read here and now, which takes a while)
                 canvas.commitEditor()
                 let crop = canvas.outputArea
@@ -460,7 +460,6 @@ final class OverlayController {
         let w = SendWindow(marks: marks, found: Output.recognize(seen, marks: marks), spots: Private.find(seen), origin: crop.origin,
                            picture: { Output.preview(frozen: frozen, crop: crop, marks: marks, hidden: $0) })
         w.onCancel = { [weak self] in self?.closeSendWindow() }
-        w.onQuit = { [weak self] in self?.closeSendWindow(); self?.close() }
         w.onSend = { [weak self] words, markNotes, note, session, spots in
             self?.send(to: session, words: words, markNotes: markNotes, note: note, seen: seen, spots: spots)
         }
@@ -1212,7 +1211,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
             } else {
                 finishMark(marks.count - 1)
                 if t.ask != nil { openEditor(for: marks.count - 1, isNew: true) }
-                else if t.shape == .pen { openEditor(for: marks.count - 1, isNew: false, note: true) }  // a drawing alone says little
+                else if t.isDraw { openEditor(for: marks.count - 1, isNew: false, note: true) }  // a shape alone says little; Return closes
             }
         case .marquee:
             if let r = pixelSelection, r.width < 4 || r.height < 4 { pixelSelection = nil }

@@ -152,6 +152,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                  Date().timeIntervalSince(start), held))
                     fflush(stdout)
                     var wait = 0.5
+                    if ProcessInfo.processInfo.environment["SCREENVIBE_DEMO_SEND_ESC"] != nil {
+                        // Test only: Esc in the Send window, then says what is still open.
+                        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                                    context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                                    isARepeat: false, keyCode: 53) { NSApp.postEvent(e, atStart: false) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                            print("after Esc: Send window open \(w.isVisible), markup open \(o.window.isVisible)"); fflush(stdout)
+                            exit(0)
+                        }
+                        return
+                    }
                     if let typed = ProcessInfo.processInfo.environment["SCREENVIBE_DEMO_SEND_TYPE"] {
                         // Test only: 'request|note line|next line' types into the first request and the note, pressing
                         // Shift-Return between note lines and Return at the end. Nothing is sent.
@@ -223,6 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     o.demoInput()
                     o.dumpView(to: dump)
                     fflush(stdout)
+                    if ProcessInfo.processInfo.environment["SCREENVIBE_DEMO_INPUT"] != nil { exit(0) }   // test only: done
                 } else if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                     v.cacheDisplay(in: v.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dump))
