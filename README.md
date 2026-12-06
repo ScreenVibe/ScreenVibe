@@ -96,7 +96,8 @@ The app and the add-on only share files in `~/.screenvibe/`:
 
 1. Each Claude Code session with the add-on writes a small file to `~/.screenvibe/sessions/`, so the app can list it.
 2. On Send, the app writes the pictures and the text to that session's folder in `~/.screenvibe/inbox/`.
-3. The add-on checks its inbox and, when the session is idle, submits the markup as the next prompt.
+3. The add-on checks its inbox and hands the markup to the session: a busy session reads it at its next step, as it would words you type while it works.
+4. After you stop a session with Esc, Claude Code takes nothing from an add-on until you send that session a message yourself. A markup sent meanwhile waits and goes in with your next message there.
 
 How to read a markup is in `~/.screenvibe/ScreenVibe-guide.md`, which the app rewrites whenever the tools change. The first markup sent to a chat asks Claude to read it; later ones only name it. Your tools are saved in `~/.screenvibe/tools.json`.
 
@@ -128,6 +129,7 @@ The code is small and plain. Where things live:
 | `app/Sources/ScreenVibe/MarkupFile.swift` | Saved markups, to open again |
 | `app/Sources/ScreenVibe/Context.swift` | Front app, window, file and web address |
 | `mod/hooks/register.ts` | The Claude Code add-on |
+| `mod/tests/register.test.ts` | The add-on's test (`claude plugin test mod`), run in memory |
 
 Ideas people might build: an MCP server so other AI apps can fetch markups, a Copy that works well in web chats, more tools, Windows or Linux versions.
 
