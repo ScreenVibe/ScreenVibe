@@ -121,6 +121,7 @@ The code is small and plain. Where things live:
 | `app/Icons/` | Those icons, 48 px and 29 px (`_S`), from the LEAP bar set |
 | `app/Sources/ScreenVibe/Reading.swift` | The magnifier's Text button and its window |
 | `app/Sources/ScreenVibe/Private.swift` | Blur private info: what counts as private, and the covering |
+| `app/Sources/ScreenVibe/Trace.swift` | A record of each markup's clicks and tool changes (no pictures, no typed words) in `~/.screenvibe/trace`, the newest twenty kept |
 | `app/Sources/ScreenVibe/Guide.swift` | The guide Claude reads |
 | `app/Sources/ScreenVibe/DesignerWindow.swift` | The UI designer's window, its tools and lists, and what Claude gets |
 | `app/Sources/ScreenVibe/DesignCanvas.swift` | Placing, moving, guides, grouping, arrows and editing words in the designer |

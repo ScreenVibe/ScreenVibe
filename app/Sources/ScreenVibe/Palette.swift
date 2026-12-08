@@ -48,9 +48,11 @@ final class Tile: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
-    override func mouseDown(with event: NSEvent) {}
+    override func mouseDown(with event: NSEvent) { Trace.note("tile \(label): down") }
     override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        Trace.note("tile \(label): up \(inside ? "inside" : "outside, so no click")")
+        if inside { onClick?() }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -271,6 +273,14 @@ final class Palette: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown].contains(event.type) {
+            let hit = contentView?.hitTest(event.locationInWindow)
+            Trace.note("\(key) palette: \(Trace.name(event.type)) lands on \(hit.map { String(describing: type(of: $0)) } ?? "nothing")")
+        }
+        super.sendEvent(event)
+    }
 
     func rebuild() {
         let keepTopLeft = frame.size == .zero ? nil : CGPoint(x: frame.minX, y: frame.maxY)

@@ -4,6 +4,14 @@ import AppKit
 final class OverlayWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    override func sendEvent(_ event: NSEvent) {
+        if [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown].contains(event.type) {
+            let hit = contentView?.hitTest(event.locationInWindow)
+            Trace.note("markup window: \(Trace.name(event.type)) lands on \(hit.map { String(describing: type(of: $0)) } ?? "nothing"), key=\(isKeyWindow) app active=\(NSApp.isActive)")
+        }
+        super.sendEvent(event)
+    }
 }
 
 /// Owns one markup session: the frozen screen, its canvas and the two palettes.
@@ -70,7 +78,7 @@ final class OverlayController {
                 [weak self] _ in self?.viewChanged()
             },
             center.addObserver(forName: NSScrollView.willStartLiveMagnifyNotification, object: scroll, queue: .main) {
-                [weak self] _ in self?.canvas.live = true
+                [weak self] _ in self?.canvas.live = true; Trace.note("pinch began")
             },
             center.addObserver(forName: NSScrollView.didEndLiveMagnifyNotification, object: scroll, queue: .main) {
                 [weak self] _ in self?.canvas.live = false
@@ -104,6 +112,8 @@ final class OverlayController {
     }
 
     func show() {
+        Trace.begin()
+        Trace.note("markup opened on a \(Int(frozen.screen.frame.width))x\(Int(frozen.screen.frame.height)) screen")
         window.setFrame(frozen.screen.frame, display: true)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(canvas)
@@ -116,6 +126,7 @@ final class OverlayController {
     }
 
     func close() {
+        Trace.note("markup closed")
         closed = true
         sendWindow?.close()
         sendWindow = nil
@@ -146,6 +157,7 @@ final class OverlayController {
     func zoomWhole() { setZoom(1) }
 
     func setZoom(_ m: CGFloat, at p: CGPoint? = nil) {
+        Trace.note("zoom set to \(m)")
         let v = canvas.visibleRect
         scroll.setMagnification(min(max(1, m), scroll.maxMagnification), centeredAt: p ?? CGPoint(x: v.midX, y: v.midY))
         viewChanged()
@@ -282,7 +294,7 @@ final class OverlayController {
             let loupes = canvas.marks.filter { $0.tool?.shape == .loupe }.map { String(format: "%.2f", $0.zoom) }
             let box = window.contentView?.subviews.first { $0 is TextPrompt }.map { "\($0.frame.integral)" } ?? "none"
             let field = window.contentView?.subviews.first { $0 is NSTextField }.map { " word field \($0.frame.integral)" } ?? ""
-            print("\(word) → \(percent)%, showing \(canvas.visibleRect.integral), pill \(pill.isVisible ? "shown" : "hidden"), loupes \(loupes), question box \(box)\(field)")
+            print("\(word) → \(percent)%, crop \(canvas.outputArea.integral), toolbox \(toolsPalette.frame.integral), showing \(canvas.visibleRect.integral), pill \(pill.isVisible ? "shown" : "hidden"), loupes \(loupes), question box \(box)\(field)")
         }
     }
 
@@ -446,6 +458,7 @@ final class OverlayController {
 
     /// Shows the Send window over the markup. Return there sends, Esc comes back here. `opened`: for the test hooks.
     func openSend(opened: ((SendWindow) -> Void)? = nil) {
+        Trace.note("Send asked")
         if let w = sendWindow { w.makeKeyAndOrderFront(nil); opened?(w); return }
         whenRead { [weak self] crop, seen in
             guard let self, sendWindow == nil else { return }
@@ -468,6 +481,7 @@ final class OverlayController {
     }
 
     private func closeSendWindow() {
+        Trace.note("Send window closed, back to the markup")
         sendWindow?.close()
         sendWindow = nil
         window.makeKeyAndOrderFront(nil)
@@ -550,6 +564,32 @@ final class Canvas: NSView, NSTextFieldDelegate {
     private var pendingPart: (index: Int, part: MarkPart, at: CGPoint)?
     private(set) var cropping = false      // the Crop tool: the only way to resize the picture
     private var spaceDown = false          // space + drag moves the picture's box with any tool
+    private var dragSteps = 0              // for the trace: how many moves the drag going on has had
+
+    /// For the trace: the tool in hand, the box, how many steps Undo holds, the drag going on and the marks.
+    private var traceState: String {
+        let c = crop.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "none"
+        let d: String
+        switch drag {
+        case .none: d = "none"
+        case .makingCrop: d = "makingCrop"
+        case .drawing: d = "drawing"
+        case .moving: d = "moving"
+        case .resizing: d = "resizing"
+        case .resizingTarget: d = "resizingTarget"
+        case .movingStart: d = "movingStart"
+        case .movingEnd: d = "movingEnd"
+        case .movingTarget: d = "movingTarget"
+        case .movingSpot: d = "movingSpot"
+        case .resizingCrop(let h): d = "resizingCrop\(h)"
+        case .zooming: d = "zooming"
+        case .movingCrop: d = "movingCrop"
+        case .marquee: d = "marquee"
+        }
+        return "tool=\(tool?.name ?? (cropping ? "Crop" : "Select")) box=\(c)\(crop == bounds ? " whole" : "") undo=\(undoStack.count) "
+            + "drag=\(d) marks=\(marks.count) box open=\(editor != nil || inline != nil) space=\(spaceDown)"
+    }
+    private func tracePoint(_ p: CGPoint) -> String { "\(Int(p.x)),\(Int(p.y))" }
 
     /// Where the question box and the icon picker go, so they keep their size when zoomed. The canvas itself until the
     /// controller sets it.
@@ -671,6 +711,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     func setCrop() {
+        Trace.note("pick Crop | \(traceState)")
         commitEditor()
         tool = nil
         cropping = true
@@ -680,6 +721,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     func setTool(_ t: ToolDef?) {
+        Trace.note("pick \(t?.name ?? "Select") | \(traceState)")
         commitEditor()
         cropping = false
         tool = t
@@ -760,6 +802,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
 
     /// A saved markup, opened again: its box and its marks, ready to change.
     func restore(crop c: CGRect, marks saved: [Mark]) {
+        Trace.note("restore a saved box and \(saved.count) marks")
         crop = c
         marks = saved
         cropping = false
@@ -961,6 +1004,9 @@ final class Canvas: NSView, NSTextFieldDelegate {
 
     override func mouseDown(with event: NSEvent) {
         let p = point(event)
+        dragSteps = 0
+        Trace.note("picture: down at \(tracePoint(p)) clicks=\(event.clickCount) | \(traceState)")
+        defer { Trace.note("   after down | \(traceState)") }
         if editor != nil || inline != nil { commitEditor() }
         if let i = aiming {
             marks[i].end = p
@@ -1093,6 +1139,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
 
     override func mouseDragged(with event: NSEvent) {
         let p = point(event)
+        dragSteps += 1
+        if dragSteps == 1 { Trace.note("picture: first move to \(tracePoint(p)) | \(traceState)") }
         switch drag {
         case .none: return
         case .makingCrop(let s):
@@ -1167,6 +1215,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     override func mouseUp(with event: NSEvent) {
+        Trace.note("picture: up at \(tracePoint(point(event))) after \(dragSteps) moves | \(traceState)")
+        defer { Trace.note("   after up | \(traceState)") }
         let current = drag
         drag = .none
         defer { pendingPart = nil }
@@ -1265,7 +1315,17 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     /// A two-finger double tap does nothing: zoom is by pinching, ⌘+ and ⌘−.
-    override func smartMagnify(with event: NSEvent) {}
+    override func smartMagnify(with event: NSEvent) { Trace.note("picture: two-finger double tap") }
+
+    override func rightMouseDown(with event: NSEvent) {
+        Trace.note("picture: right button down at \(tracePoint(point(event))) | \(traceState)")
+        super.rightMouseDown(with: event)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        Trace.note("picture: other button down at \(tracePoint(point(event)))")
+        super.otherMouseDown(with: event)
+    }
 
     // MARK: keys
 
@@ -1281,6 +1341,9 @@ final class Canvas: NSView, NSTextFieldDelegate {
     override func keyDown(with event: NSEvent) {
         let cmd = event.modifierFlags.contains(.command)
         let chars = Self.letter(for: event)
+        // The letter is noted only when it does something here (a tool key or a ⌘ key): never typed words.
+        let known = cmd || chars == "v" || chars == "k" || ToolStore.shared.tools.contains { !$0.shortcut.isEmpty && $0.shortcut.lowercased() == chars }
+        Trace.note("key code=\(event.keyCode)\(cmd ? " cmd" : "")\(known ? " letter=\(chars)" : "") repeat=\(event.isARepeat) | \(traceState)")
         switch event.keyCode {
         case 49: // Space: hold and drag to move the picture's box
             if !spaceDown { spaceDown = true; NSCursor.openHand.set() }
@@ -1452,6 +1515,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     private func undo() {
+        Trace.note("undo | \(traceState)")
+        defer { Trace.note("   after undo | \(traceState)") }
         guard let last = undoStack.popLast() else { return }
         marks = last.marks
         crop = last.crop
