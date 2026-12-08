@@ -10,7 +10,7 @@ const INBOX = `${HOME}/.screenvibe/inbox/S1`
 const world = (on: On) => {
   const files = new Map<string, string>()
   const toasts: string[] = []
-  const reached: { text: string; kind?: string; context?: readonly string[] }[] = []
+  const reached: { text: string; kind?: string; asUser?: boolean; context?: readonly string[] }[] = []
   const state = { stopped: true }
 
   mock.env(on, { HOME, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })
@@ -39,7 +39,7 @@ const world = (on: On) => {
     return { value: [...names].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: 0, isLink: false })) }
   })
   on('prompt.submit', (_, e) => {
-    reached.push({ text: e.text, kind: e.origin?.kind, context: e.context })
+    reached.push({ text: e.text, kind: e.origin?.kind, asUser: e.origin?.kind === 'plugin' ? e.origin.asUser === true : undefined, context: e.context })
     if (state.stopped && e.origin?.kind === 'plugin') return { drop: 'a Stop stands' }
     return { text: e.text, context: e.context, origin: e.origin }
   })
@@ -77,7 +77,7 @@ test('a markup refused after Esc goes in with the next message', async ($, on) =
   markup('B', 'ScreenVibe markup B')
   await clock.advance(1000)
   await clock.settle()
-  expect(reached.at(-1)).toEqual(expect.objectContaining({ text: 'ScreenVibe markup B', kind: 'plugin' }))
+  expect(reached.at(-1)).toEqual(expect.objectContaining({ text: 'ScreenVibe markup B', kind: 'plugin', asUser: true }))
   expect(files.has(`${INBOX}/B/sent`)).toBe(true)
   expect(files.has(`${INBOX}/B/held`)).toBe(false)
   await $.prompt.submit({ text: 'Thanks', origin: { kind: 'composer' }, wait: true })

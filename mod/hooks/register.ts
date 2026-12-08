@@ -27,10 +27,13 @@ const NOT_THE_PERSON = new Set<PromptOrigin['kind']>([
   'coordinator', 'observer', 'observer-activity', 'auto-continuation',
 ])
 
-/** Hands one markup to the session; marks it held when the session refuses it. */
+/** Hands one markup to the session; marks it held when the session refuses it.
+ *  `asUser`: the model reads the markup as the person's own words, without Claude Code's
+ *  "The screenvibe plugin sent a message:" line (the markup already opens with "ScreenVibe markup"). */
 const submit = async ($: EngineInterface, dir: string, text: string) => {
-  const intoTurn = { text, wait: false }   // Claude Code before 2.1.335 knows no `wait`: then the plain call
+  const intoTurn = { text, asUser: true as const, wait: false }   // Claude Code before 2.1.335 knows no `wait`: then plainer calls
   const result = await $.prompt.submit(intoTurn)
+    .catch(() => $.prompt.submit({ text, asUser: true }))
     .catch(() => $.prompt.submit({ text }))
     .catch((err: unknown) => ({ drop: err instanceof Error ? err.message : String(err) }))
   if (result.drop === undefined) {
