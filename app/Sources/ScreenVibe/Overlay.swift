@@ -476,6 +476,9 @@ final class OverlayController {
         w.onSend = { [weak self] words, markNotes, note, session, spots in
             self?.send(to: session, words: words, markNotes: markNotes, note: note, seen: seen, spots: spots)
         }
+        w.onCopy = { [weak self] words, markNotes, note, spots in
+            self?.copyFromSend(words: words, markNotes: markNotes, note: note, seen: seen, spots: spots)
+        }
         sendWindow = w
         w.present(on: frozen.screen)
     }
@@ -488,7 +491,8 @@ final class OverlayController {
         window.makeFirstResponder(canvas)
     }
 
-    private func send(to s: SessionInfo, words: [String], markNotes: [String?], note: String, seen: [Seen], spots: [Spot]?) {
+    /// The marks with the words and notes as the Send window has them now.
+    private func marks(words: [String], markNotes: [String?]) -> [Mark] {
         var marks = canvas.marks
         for i in marks.indices where i < words.count {
             if marks[i].asksForWords {
@@ -498,6 +502,24 @@ final class OverlayController {
                 marks[i].extra = words[i]
             }
         }
+        return marks
+    }
+
+    /// Clipboard in the Send window: the pictures are saved as for a chat, and the message that says where they are goes
+    /// on the clipboard, to paste into any chat. The markup is kept, to open and send again.
+    private func copyFromSend(words: [String], markNotes: [String?], note: String, seen: [Seen], spots: [Spot]?) {
+        let marks = marks(words: words, markNotes: markNotes)
+        guard let out = Output.make(frozen: frozen, crop: canvas.outputArea, marks: marks, note: note, seen: seen,
+                                    spots: spots) else { return }
+        Trace.note("copied from the Send window")
+        Output.copyWords(out)
+        MarkupFile.save(frozen: frozen, crop: canvas.outputArea, marks: marks, marked: out.marked, how: "copied")
+        close()
+        Toast.show("Copied. Paste it into any chat.", on: frozen.screen)
+    }
+
+    private func send(to s: SessionInfo, words: [String], markNotes: [String?], note: String, seen: [Seen], spots: [Spot]?) {
+        let marks = marks(words: words, markNotes: markNotes)
         guard let out = Output.make(frozen: frozen, crop: canvas.outputArea, marks: marks, note: note,
                                     briefed: Sessions.isBriefed(s), seen: seen, spots: spots) else { return }
         do {

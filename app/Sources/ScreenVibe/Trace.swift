@@ -29,8 +29,7 @@ enum Trace {
 
     /// A new markup: a new file. Test runs keep none unless `SCREENVIBE_TRACE_DIR` names a folder.
     static func begin() {
-        if ProcessInfo.processInfo.environment["SCREENVIBE_TRACE_DIR"] == nil,
-           CommandLine.arguments.contains(where: { $0.hasSuffix("-demo") || $0 == "--demo" }) { return }
+        if ProcessInfo.processInfo.environment["SCREENVIBE_TRACE_DIR"] == nil, Output.isTestRun { return }
         let now = Date()
         queue.async {
             let fm = FileManager.default

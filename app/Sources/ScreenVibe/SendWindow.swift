@@ -1,12 +1,19 @@
 import AppKit
 
-/// Opens on Send: the marked picture, every numbered request (editable), a note for the whole markup and the session.
-/// Return sends; Cancel or Esc goes back to the markup (Esc there closes it).
+/// Opens on Send: the marked picture, every numbered request (editable), a note for the whole markup and where it goes:
+/// a linked chat, or the clipboard, which is always there so a markup is never stuck. Return sends (or copies);
+/// Cancel or Esc goes back to the markup (Esc there closes it).
 final class SendWindow: NSPanel, NSTextViewDelegate {
     /// `spots`: nil when Blur private info is off.
     var onSend: ((_ words: [String], _ markNotes: [String?], _ note: String, _ session: SessionInfo, _ spots: [Spot]?) -> Void)?
+    /// Clipboard was picked in Send to: the same words, for the clipboard.
+    var onCopy: ((_ words: [String], _ markNotes: [String?], _ note: String, _ spots: [Spot]?) -> Void)?
     var onCancel: (() -> Void)?
 
+    private static let clipboardTag = -1
+    /// The person picked Clipboard themself, so it stays picked when a chat links. Picked for them (no chat), it gives
+    /// way to the first chat that links.
+    private var pickedClipboard = false
     private static let columnWidth: CGFloat = 480
     private var fields: [TextBox] = []
     private var markNotes: [Int: TextBox] = [:]   // only marks that have a note get a box for it
@@ -222,23 +229,48 @@ final class SendWindow: NSPanel, NSTextViewDelegate {
     private func loadSessions() {
         let live = Sessions.alive()
         guard live.map(\.sessionId) != sessions.map(\.sessionId) || popup.numberOfItems == 0 else { return }
-        let keep = popup.indexOfSelectedItem >= 0 && popup.indexOfSelectedItem < sessions.count
-            ? sessions[popup.indexOfSelectedItem].sessionId : Sessions.lastId
+        let was = popup.selectedTag()
+        let keep = was >= 0 && was < sessions.count ? sessions[was].sessionId : Sessions.lastId
         sessions = live
-        popup.removeAllItems()
-        if live.isEmpty {
-            popup.addItem(withTitle: "No sessions. Type /screenvibe in a Claude Code session to link it.")
-            popup.isEnabled = false
-            sendButton.isEnabled = false
-            return
+        // The chats (or a line saying none is linked), then Clipboard, always. Tags: a chat's place in `sessions`.
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, tag: Int, on: Bool = true) {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.tag = tag
+            item.isEnabled = on
+            menu.addItem(item)
         }
-        for s in live { popup.addItem(withTitle: s.menuTitle) }
-        popup.isEnabled = true
+        if live.isEmpty { add("No chat is linked. Type /screenvibe in a Claude Code chat to link one.", tag: -2, on: false) }
+        for (i, s) in live.enumerated() { add(s.menuTitle, tag: i) }
+        let line = NSMenuItem.separator()
+        line.tag = -3
+        menu.addItem(line)
+        add("Clipboard: paste into any chat", tag: Self.clipboardTag)
+        popup.menu = menu
+        if pickedClipboard || live.isEmpty { popup.selectItem(withTag: Self.clipboardTag) }
+        else { popup.selectItem(withTag: live.firstIndex { $0.sessionId == keep } ?? 0) }
         validate()
-        popup.selectItem(at: live.firstIndex { $0.sessionId == keep } ?? 0)
     }
 
-    @objc private func pickedSession() {}
+    @objc private func pickedSession() {
+        pickedClipboard = popup.selectedTag() == Self.clipboardTag
+        validate()
+    }
+
+    /// Test only: the Send to list in order (a line that cannot be picked in brackets), what is picked, and the red button.
+    var footForTest: String {
+        let rows = popup.itemArray.map { $0.isSeparatorItem ? "—" : $0.isEnabled ? $0.title : "(\($0.title))" }
+        return "[\(rows.joined(separator: " | "))] picked “\(popup.titleOfSelectedItem ?? "")”, button “\(sendButton.title)”"
+            + (sendButton.isEnabled ? "" : " (off)")
+    }
+
+    /// Test only: picks the choice whose name starts with `name`, as a click in the list does.
+    func pickForTest(_ name: String) {
+        guard let item = popup.itemArray.first(where: { $0.isEnabled && $0.title.hasPrefix(name) }) else { return }
+        popup.select(item)
+        pickedSession()
+    }
 
     @objc private func blurToggled() {
         Private.isOn = blurBox.state == .on
@@ -253,15 +285,19 @@ final class SendWindow: NSPanel, NSTextViewDelegate {
             : "\(on) of \(all) spots blurred. Click a spot to blur or show it."
     }
 
+    /// The red button says what it will do: Copy for the clipboard, Send for a chat. There is always one of the two.
     private func validate() {
-        sendButton.isEnabled = !sessions.isEmpty
+        sendButton.title = popup.selectedTag() == Self.clipboardTag ? "Copy" : "Send"
+        sendButton.isEnabled = true
     }
 
     @objc private func sendPressed() {
-        let i = popup.indexOfSelectedItem
-        guard sendButton.isEnabled, i >= 0, i < sessions.count else { return }
         let extras = fields.indices.map { markNotes[$0]?.text }
-        onSend?(fields.map(\.text), extras, note.text, sessions[i], picture.isBlurring ? picture.spots : nil)
+        let spots = picture.isBlurring ? picture.spots : nil
+        let i = popup.selectedTag()
+        if i == Self.clipboardTag { onCopy?(fields.map(\.text), extras, note.text, spots); return }
+        guard i >= 0, i < sessions.count else { return }
+        onSend?(fields.map(\.text), extras, note.text, sessions[i], spots)
     }
 
     @objc private func cancelPressed() { onCancel?() }

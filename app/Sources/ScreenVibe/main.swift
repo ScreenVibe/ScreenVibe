@@ -152,6 +152,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                  Date().timeIntervalSince(start), held))
                     fflush(stdout)
                     var wait = 0.5
+                    let env = ProcessInfo.processInfo.environment
+                    // Test only: pick a Send to choice by the start of its name, say what the foot shows, and wait longer.
+                    if let pick = env["SCREENVIBE_DEMO_SEND_PICK"] { w.pickForTest(pick) }
+                    print("Send to: \(w.footForTest)"); fflush(stdout)
+                    if let more = Double(env["SCREENVIBE_DEMO_SEND_WAIT"] ?? "") { wait = more }
                     if ProcessInfo.processInfo.environment["SCREENVIBE_DEMO_SEND_ESC"] != nil {
                         // Test only: Esc in the Send window, then says what is still open.
                         if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -189,6 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // Only ScreenVibe's own Send window is pictured.
                     guard let path = ProcessInfo.processInfo.environment["SCREENVIBE_DUMP_SEND"] else { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                        print("at the end: \(w.isVisible ? w.footForTest : "the Send window is closed")"); fflush(stdout)
                         if let img = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(w.windowNumber), [.boundsIgnoreFraming]) {
                             try? Output.png(img)?.write(to: URL(fileURLWithPath: path))
                         }

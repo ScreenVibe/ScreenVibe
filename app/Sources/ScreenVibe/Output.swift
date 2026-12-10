@@ -38,7 +38,14 @@ struct MarkupOutput {
 }
 
 enum Output {
-    static var root: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".screenvibe") }
+    /// ~/.screenvibe. Test runs name another folder with `SCREENVIBE_HOME`, so they never see his chats or leave files there.
+    static var root: URL {
+        if let t = ProcessInfo.processInfo.environment["SCREENVIBE_HOME"] { return URL(fileURLWithPath: t) }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".screenvibe")
+    }
+
+    /// A test run (`--demo`, `--clip-demo`, …): it never writes his clipboard.
+    static let isTestRun = CommandLine.arguments.contains { $0 == "--demo" || $0.hasSuffix("-demo") }
 
     static func stamp() -> String {
         let f = DateFormatter()
@@ -277,7 +284,18 @@ enum Output {
 
     // MARK: copy
 
+    /// The message alone on the clipboard. Its words say where the picture files are, so one paste into a chat carries
+    /// everything: Clipboard in the Send window.
+    static func copyWords(_ out: MarkupOutput) {
+        if isTestRun { print("would copy:\n\(out.prompt)"); return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(out.prompt, forType: .string)
+    }
+
+    /// The marked picture and the message together: the Copy tile.
     static func copyToPasteboard(_ out: MarkupOutput) {
+        if isTestRun { print("would copy the picture and:\n\(out.prompt)"); return }
         let pb = NSPasteboard.general
         pb.clearContents()
         let item = NSPasteboardItem()

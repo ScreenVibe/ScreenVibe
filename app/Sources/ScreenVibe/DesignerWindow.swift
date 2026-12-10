@@ -515,6 +515,13 @@ final class DesignerWindow: NSWindow, NSTextFieldDelegate {
                 a.runModal()
             }
         }
+        w.onCopy = { [weak self] _, _, note, _ in
+            guard let self, let out = self.makeOutput(note: note) else { return }
+            Output.copyWords(out)
+            self.sendWindow?.close()
+            self.sendWindow = nil
+            Toast.show("Copied. Paste it into any chat.", on: self.screen ?? NSScreen.main!)
+        }
         sendWindow = w
         w.present(on: screen ?? NSScreen.main!)
     }
